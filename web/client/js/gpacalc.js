@@ -159,7 +159,6 @@ export function renderGpaCalc(root, { profile }) {
           : `<div class="alert error" style="margin:0">لا يمكن بلوغ هذا الهدف خلال ${state.nextHours} ساعة؛ أعلى معدل ممكن هو <b>${fmt(r.maxPossible)}</b> حتى لو حصلت على أعلى تقدير في كل المقررات.</div>`;
       }
     } catch (e) { $('#target-result', root).innerHTML = err(e.message); }
-    void sem; void cum;
     drawRef();
   };
 

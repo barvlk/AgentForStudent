@@ -1,6 +1,8 @@
 # --- أسرار ---
 .env
 *.key
+# أسرار Streamlit (يقرأها agentforstudent/ui/app.py عند النشر على Streamlit Cloud)
+.streamlit/secrets.toml
 
 # --- بيانات غير مشفّرة / تشغيلية ---
 data/*

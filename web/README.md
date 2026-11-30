@@ -30,12 +30,14 @@ erDiagram
     students ||--o| users : "له حساب"
     users    ||--o{ sessions : "جلسات"
     students ||--o{ tasks : "مهام"
+    students ||--o{ gpa_scenarios : "سيناريوهات المعدل"
     students { int student_id PK  text name  text level }
     courses { text course_code PK  text course_name  real credits  text domain }
     enrollments { int student_id FK  text course_code FK  int term_no  real score  text letter  real points }
     users { int student_id PK  text password_hash  int must_change  int failed_attempts  bigint locked_until }
     sessions { text token_hash PK  int student_id FK  bigint last_seen }
     tasks { int id PK  int student_id FK  text course  text title  text priority  text due_date  real est_hours  int done }
+    gpa_scenarios { int id PK  int student_id FK  text name  int scale  real prev_gpa  real prev_hours  text courses  real result_gpa }
     audit { int id PK  bigint ts  text event  text student_id  text detail }
 ```
 
@@ -43,10 +45,11 @@ erDiagram
 |---|---|
 | `students` · `courses` · `enrollments` | الطالب والمقرر وتسجيل الطالب في مقرر بدرجته (مفتاح مركب: طالب + مقرر + ترم) |
 | `users` · `sessions` | كلمات المرور (scrypt) والجلسات (تُخزَّن مجزّأة SHA-256 فقط) |
-| `tasks` | مهام الطالب، تُحذف تلقائياً مع حذف الطالب (`ON DELETE CASCADE`) |
+| `tasks` | مهام الطالب، تُحذف تلقائياً مع حذف الطالب (`ON DELETE CASCADE`). الحد الأقصى 50 مهمة معلقة لكل طالب |
+| `gpa_scenarios` | سيناريوهات المعدل المحفوظة (حتى 20 لكل طالب)، والنتيجة تُحسب في الخادم |
 | `audit` | سجل التدقيق (الأرقام الجامعية مُقنَّعة) |
 | العرض `v_records` | السجل الأكاديمي مسطّحاً (JOIN) ويغذّي نموذج التنبؤ |
-| العرض `v_student_summary` | **المعدل التراكمي والساعات المجتازة محسوبان داخل SQL** |
+| العرض `v_student_summary` | **المعدل التراكمي والساعات المجتازة (`earned_hours`) والساعات المحتسبة في المعدل (`attempted_hours`، تشمل الراسب) محسوبة داخل SQL**. محاكاة المعدل تستخدم `attempted_hours` لأنها مقام المعدل |
 | `schema_migrations` | سجل ملفات المخطط المطبّقة (نظام مهاجرات بسيط) |
 
 مثال: المعدل التراكمي كما يحسبه العرض:
@@ -96,10 +99,10 @@ web/
 │       ├── knowledge.js    # TF-IDF + Cosine Similarity
 │       ├── calc.js         # حاسبة آمنة (Recursive Descent)
 │       └── rng.js          # أرقام عشوائية قابلة للتكرار
-├── db/migrations/          # مخطط SQL: 001_init · 002_gpa_scenarios (لكل منهما نسخة .sqlite.sql و.pg.sql)
+├── db/migrations/          # مخطط SQL: 001_init · 002_gpa_scenarios · 003_attempted_hours (لكل منها نسخة .sqlite.sql و.pg.sql)
 ├── client/                 # الفرونت اند
 │   ├── index.html, styles.css
-│   └── js/ main · api · ui · charts · login · dashboard · tasks · chat
+│   └── js/ main · api · ui · charts · icons · hero-art · login · dashboard · tasks · gpa · gpacalc · chat
 └── test/                   # node:test
 ```
 
@@ -144,6 +147,15 @@ web/
 - كل استعلامات SQL مُعلَّمة (لا SQL Injection)، وكل استعلام مهام مقيّد بـ `student_id` (لا IDOR)
 - أدوات الوكيل مربوطة بالطالب المسجّل فقط (لا Prompt Injection لبيانات غيره)
 - Content-Security-Policy، تهريب كل مخرجات HTML (لا XSS)، تحديد معدل الطلبات، فحص الأصل (CSRF)، منع Path Traversal
+- تحديد معدل الطلبات لكل زائر: في الإنتاج (`NODE_ENV=production`) يُؤخذ آخر عنوان في `X-Forwarded-For` لأنه الذي يضيفه proxy حق Render، وأول القائمة يستطيع الزائر تزويره
+- المدخلات غير الصالحة (معرّف ليس رقماً، رابط بترميز خاطئ، Origin غير مقروء) ترجع 400/403 وليس 500
+- `/api/health` يستعلم القاعدة (`SELECT 1`) ويرجع 503 إن تعطّلت، ويستخدمه Render كفحص صحة
+
+## الحساب التجريبي
+
+- لا يتفعّل إلا إذا ضُبط `AFS_DEMO_STUDENT_ID` و `AFS_DEMO_PASSWORD` معاً.
+- مشترك بين كل الزوار، لذلك تُعاد تهيئة مهامه وسيناريوهاته عند تشغيل الخادم ومرة كل يوم (وليس عند كل دخول، حتى لا يمسح زائر عمل زائر آخر يستخدمه في نفس الوقت).
+- كلمة مروره ثابتة ولا يمكن تغييرها من الواجهة، ولا يُقفل بسبب المحاولات الخاطئة.
 
 ## ملاحظة عن النموذج
 

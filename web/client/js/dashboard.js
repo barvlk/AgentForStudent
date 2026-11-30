@@ -19,7 +19,6 @@ export async function renderDashboard(root) {
   root.innerHTML = '<div class="empty"><span class="spinner" style="width:34px;height:34px;display:inline-block"></span></div>';
   const d = await api.dashboard();
   const p = d.profile;
-  const withRisk = d.mastery.filter((m) => m.risk != null);
   const weakest = [...d.mastery].sort((a, b) => a.probability - b.probability)[0];
 
   root.innerHTML = `
@@ -94,7 +93,6 @@ export async function renderDashboard(root) {
 
   animateBars(root);
   await renderPlan($('#plan-card', root), 10);
-  void withRisk;
 }
 
 async function renderPlan(card, hours) {

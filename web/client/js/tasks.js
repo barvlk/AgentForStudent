@@ -8,7 +8,6 @@ const scoreColor = (s) => (s >= 80 ? 'var(--bad)' : s >= 60 ? 'var(--warn)' : 'v
 export async function renderTasks(root, { onChange }) {
   const { tasks } = await api.tasks();
   const urgent = tasks.filter((t) => t.overdue || (t.days_left != null && t.days_left <= 2)).length;
-  const today = new Date().toISOString().slice(0, 10);
 
   root.innerHTML = `
   <div class="fade-in">
@@ -56,7 +55,6 @@ export async function renderTasks(root, { onChange }) {
     </div>` : `<div class="empty card" style="margin-top:1rem"><span class="big">${icon('inbox')}</span><h3>لا توجد مهام معلقة</h3><p>يمكنك إضافة مهمة جديدة من النموذج أعلاه.</p></div>`}
   </div>`;
 
-  void today;
   $('#task-form', root).addEventListener('submit', async (e) => {
     e.preventDefault();
     const f = Object.fromEntries(new FormData(e.target));
