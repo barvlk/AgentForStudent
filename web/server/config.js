@@ -25,6 +25,15 @@ const num = (name, def) => {
   return process.env[name] && Number.isFinite(v) ? v : def;
 };
 
+// حساب العرض التجريبي يتفعّل فقط عند ضبط AFS_DEMO_STUDENT_ID و AFS_DEMO_PASSWORD صراحة.
+// إصلاح: كانت هناك قيم افتراضية مكتوبة في الكود فيُنشأ حساب بكلمة مرور معروفة في أي تشغيل حتى لو لم يُطلب.
+export function demoSettings(env = process.env) {
+  const id = Number(String(env.AFS_DEMO_STUDENT_ID ?? '').trim());
+  const password = String(env.AFS_DEMO_PASSWORD ?? '');
+  const enabled = Number.isSafeInteger(id) && id > 0 && password.length > 0;
+  return { demoEnabled: enabled, demoId: enabled ? id : null, demoPassword: enabled ? password : null };
+}
+
 export const config = {
   port: num('PORT', 3000),
   geminiKey: process.env.GEMINI_API_KEY || null,
@@ -40,11 +49,12 @@ export const config = {
   lockoutMinutes: num('AFS_LOCKOUT_MINUTES', 15),
   sessionTimeoutMinutes: num('AFS_SESSION_TIMEOUT_MINUTES', 30),
   minPasswordLength: num('AFS_MIN_PASSWORD_LENGTH', 8),
-  demoId: num('AFS_DEMO_STUDENT_ID', 441126225),
-  demoPassword: process.env.AFS_DEMO_PASSWORD || 'Demo2026x',
+  ...demoSettings(), // demoEnabled · demoId · demoPassword (null إن لم يُضبط الحساب)
   demoName: process.env.AFS_DEMO_NAME || 'عبدالمجيد',
   atRiskThreshold: 75,
   masteryThreshold: 80,
   domains: ['AI', 'Math', 'Programming', 'Systems'],
   secureCookie: process.env.NODE_ENV === 'production',
+  // الثقة بـ X-Forwarded-For فقط في الإنتاج (خلف proxy حق Render). انظر clientIp في index.js
+  trustProxy: process.env.NODE_ENV === 'production',
 };

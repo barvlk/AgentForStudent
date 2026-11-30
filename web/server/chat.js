@@ -11,13 +11,16 @@ import { formatReport } from './ml/scheduler.js';
 import { planToText, DOMAIN_LABELS } from './ml/planner.js';
 import { safeCalculate, UnsafeExpressionError } from './ml/calc.js';
 import { normalizeArabic } from './ml/knowledge.js';
+import { onSessionsExpired } from './auth.js';
 import { cumulative, gradePoints } from '../client/js/gpa.js';
 
 // محاكاة أثر مقرر على معدل الطالب الحالي (سلم 4.00 كما في سجله)
+// إصلاح: نستخدم attempted_hours (مقام المعدل ويشمل الراسب) بدل earned_hours؛
+// مع earned_hours كان الناتج يُضخَّم لكل من لديه مقرر راسب (مثال: 3.00 بدل 2.67).
 function simulateGpa(profile, hours, grade) {
-  const r = cumulative(profile.gpa, profile.earned_hours, [{ hours, letter: grade }], 4);
+  const r = cumulative(profile.gpa, profile.attempted_hours, [{ hours, letter: grade }], 4);
   const g = String(grade).toUpperCase();
-  return `معدلك الحالي ${profile.gpa.toFixed(2)} على ${profile.earned_hours} ساعة. لو حصلت على ${g} (${gradePoints(g, 4).toFixed(2)} نقطة) في مقرر ${hours} ساعات، يصبح معدلك التراكمي ${r.gpa.toFixed(2)} (${r.delta >= 0 ? '+' : ''}${r.delta.toFixed(2)}) على ${r.hours} ساعة.`;
+  return `معدلك الحالي ${profile.gpa.toFixed(2)} على ${profile.attempted_hours} ساعة محتسبة في المعدل. لو حصلت على ${g} (${gradePoints(g, 4).toFixed(2)} نقطة) في مقرر ${hours} ساعات، يصبح معدلك التراكمي ${r.gpa.toFixed(2)} (${r.delta >= 0 ? '+' : ''}${r.delta.toFixed(2)}) على ${r.hours} ساعة.`;
 }
 
 const MAX_MESSAGE = 2000;
@@ -107,6 +110,18 @@ ${summary}
 
 // ---------------------------------------------------------------- Gemini عبر REST
 const histories = new Map(); // sessionId -> contents[]
+// تُحذف سجلات الجلسات التي انتهت أو أُلغيت (انظر purgeExpiredSessions في auth.js)
+onSessionsExpired((ids) => { for (const id of ids) histories.delete(id); });
+export const chatHistories = histories; // مكشوفة للاختبارات فقط
+
+// قصّ السجل لآخر max عنصر، بحيث يبدأ دائماً برسالة مستخدم نصية.
+// إصلاح: القص الأعمى slice(-max) قد يبدأ السجل بردّ أداة (functionResponse) أو بطلب أداة من النموذج
+// بلا الرسالة التي سبقته، وGemini يرفض هذا التسلسل (400) فتتحول الجلسة للمحرك المحلي نهائياً.
+export function trimHistory(contents, max = MAX_HISTORY) {
+  const tail = contents.slice(-max);
+  const start = tail.findIndex((c) => c.role === 'user' && c.parts?.some((p) => typeof p.text === 'string'));
+  return start === -1 ? [] : tail.slice(start);
+}
 const RETRYABLE = new Set([429, 500, 502, 503, 504]);
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
@@ -167,7 +182,7 @@ async function askGemini(sessionId, studentId, message, profile, transcript) {
           const text = parts.map((p) => p.text ?? '').join('').trim();
           if (!text) throw new GeminiError(0, 'empty response');
           turn.push({ role: 'model', parts: [{ text }] });
-          histories.set(sessionId, turn.slice(-MAX_HISTORY));
+          histories.set(sessionId, trimHistory(turn));
           workingModel = model;
           geminiDownUntil = 0;
           return { reply: text, mode: 'gemini', tools: used };

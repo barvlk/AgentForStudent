@@ -34,6 +34,21 @@ export function buildWeeklyPlan(mastery, risk, scheduled, weeklyHours = 10) {
     focus[0].hours -= zero.length * MIN_BLOCK;
     trace.push(`Thought: أخصص ${MIN_BLOCK} ساعة مراجعة لكل مجال متقن حتى لا يتراجع مستواه.`);
   }
+  // توزيع فرق التقريب: التقريب لأقرب نصف ساعة قد يجعل المجموع أكثر أو أقل من المطلوب
+  // (مثال: ساعة واحدة على 4 مجالات متساوية كانت تعطي 4 × 0.5 = ساعتين). نصحّح الفرق بخطوات نصف ساعة:
+  //  - النقص يُضاف للمجالات الأكثر احتياجاً أولاً.
+  //  - الزيادة تُخصم من الأقل احتياجاً أولاً، مع الإبقاء على حد المراجعة (0.5) ما أمكن، ثم حتى الصفر عند الضرورة.
+  if (focus.length) {
+    let diff = roundHalf(weeklyHours) - focus.reduce((a, f) => a + f.hours, 0);
+    for (let i = 0; diff >= MIN_BLOCK; i = (i + 1) % focus.length) { focus[i].hours += MIN_BLOCK; diff -= MIN_BLOCK; }
+    const lowNeedFirst = [...focus].reverse();
+    for (const floor of [MIN_BLOCK, 0]) {
+      for (const f of lowNeedFirst) {
+        while (diff <= -MIN_BLOCK && f.hours - MIN_BLOCK >= floor) { f.hours -= MIN_BLOCK; diff += MIN_BLOCK; }
+      }
+    }
+    for (const f of focus) if (f.hours === 0) delete f.review;
+  }
   if (focus.length) trace.push(`Thought: المجال الأكثر احتياجاً هو ${focus[0].label}، أعطيه الحصة الأكبر.`);
   trace.push('Final: إرسال الخطة الأسبوعية والتوصيات للطالب.');
   return { weekly_hours: weeklyHours, focus, top_tasks: scheduled.slice(0, 3), trace };

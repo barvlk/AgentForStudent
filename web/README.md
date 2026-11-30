@@ -9,9 +9,9 @@
 ```bash
 cd web
 npm install        # يثبّت pg (ومكتبة الاختبار PGlite)
-npm start          # http://localhost:3000   (يتطلب Node 22.5+)
+npm start          # http://localhost:3000   (يتطلب Node 22.13+)
 npm run test:e2e   # 14 اختبار واجهة في متصفح حقيقي (سطح المكتب والجوال)
-npm test           # 50 اختباراً (SQLite + PostgreSQL + الخوارزميات + الحاسبة)
+npm test           # 69 اختباراً (SQLite + PostgreSQL + الخوارزميات + الحاسبة)
 npm run db:status  # نوع القاعدة وعدد صفوف كل جدول
 ```
 
@@ -70,7 +70,7 @@ FROM v_student_summary ORDER BY gpa DESC LIMIT 5;
 
 ### كيف تأكدنا أنها تعمل
 
-- نفس مجموعة الاختبارات (18 اختباراً) تعمل على **SQLite** وعلى **PostgreSQL (PGlite)**، وعلى **خادم PostgreSQL حقيقي** عبر مشغّل `pg` (`npm run test:pg` مع `TEST_DATABASE_URL`، ويشتغل تلقائياً في GitHub Actions).
+- نفس مجموعة الاختبارات (26 اختباراً) تعمل على **SQLite** وعلى **PostgreSQL (PGlite)**، وعلى **خادم PostgreSQL حقيقي** عبر مشغّل `pg` (`npm run test:pg` مع `TEST_DATABASE_URL`، ويشتغل تلقائياً في GitHub Actions).
 - تتضمن الاختبارات: القيود (درجة خارج النطاق، أهمية غير صالحة، طالب غير موجود)، الحذف المتتابع، تراجع المعاملات (rollback)، تطابق المعدل المحسوب في SQL مع حسابه في JavaScript، وعدم تسرّب أخطاء SQL للمستخدم.
 - فحص الاستمرارية على Postgres حقيقي: أُضيفت مهمة ثم أُعيد تشغيل الخادم فبقيت المهمة، ولم تتكرر البيانات الأولية.
 

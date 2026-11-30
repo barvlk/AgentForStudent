@@ -15,7 +15,8 @@ export function renderGpaCalc(root, { profile }) {
   if (!state.rows) {
     state.rows = [newRow(3, 'A+'), newRow(3, 'A'), newRow(3, 'B+'), newRow(4, 'B')];
     state.prev[4] = profile.gpa.toFixed(2);
-    state.prevHours = String(profile.earned_hours);
+    // إصلاح: الساعات المحتسبة في المعدل (تشمل الراسب) وليست الساعات المجتازة، وإلا يخطئ الحساب التراكمي
+    state.prevHours = String(profile.attempted_hours);
   }
 
   root.innerHTML = `
@@ -43,7 +44,7 @@ export function renderGpaCalc(root, { profile }) {
         <p class="sub">أدخل معدلك وساعاتك المنجزة قبل هذا الفصل، لنحسب المعدل بعد إضافة الفصل.</p>
         <div class="two-f">
           <div class="field"><label for="prev-gpa">المعدل التراكمي الحالي</label><input class="input" id="prev-gpa" inputmode="decimal" placeholder="مثال: 3.50"></div>
-          <div class="field"><label for="prev-hours">الساعات المنجزة</label><input class="input" id="prev-hours" inputmode="numeric" placeholder="مثال: 60"></div>
+          <div class="field"><label for="prev-hours">الساعات المحتسبة في المعدل</label><input class="input" id="prev-hours" inputmode="numeric" placeholder="مثال: 60"></div>
         </div>
         <p class="muted" id="prefill-note" style="font-size:.82rem;margin:-.4rem 0 .8rem"></p>
         <div class="result" id="cum-result"></div>
@@ -135,7 +136,7 @@ export function renderGpaCalc(root, { profile }) {
       }
     } catch (e) { $('#cum-result', root).innerHTML = err(e.message); }
 
-    $('#prefill-note', root).textContent = sc === 4 && gpaStr === profile.gpa.toFixed(2) && hrsStr === String(profile.earned_hours)
+    $('#prefill-note', root).textContent = sc === 4 && gpaStr === profile.gpa.toFixed(2) && hrsStr === String(profile.attempted_hours)
       ? 'تمت تعبئة القيم من سجلك الأكاديمي، ويمكنك تعديلها.' : (sc === 5 ? 'أدخل معدلك من 5.00 كما يظهر في كشف درجاتك.' : '');
 
     // ماذا لو

@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { safeCalculate, UnsafeExpressionError } from '../server/ml/calc.js';
 import { bktUpdate, estimateMastery, DEFAULT_PARAMS } from '../server/ml/bkt.js';
-import { schedule, urgency } from '../server/ml/scheduler.js';
+import { schedule, urgency, todayIso, isoInDays, daysBetween, isValidIsoDate } from '../server/ml/scheduler.js';
 import { RandomForest, rocAuc } from '../server/ml/forest.js';
 import { KnowledgeBase } from '../server/ml/knowledge.js';
 import { Random } from '../server/ml/rng.js';
@@ -38,8 +38,7 @@ test('scheduler: urgency, importance and SJF tie-break', () => {
   assert.equal(urgency(null), 0.15);
   assert.equal(urgency(-2), 1);
   assert.ok(urgency(1) > urgency(10));
-  const iso = (n) => { const d = new Date(); d.setDate(d.getDate() + n); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`; };
-  const mk = (id, priority, days, hours, done = false) => ({ id, course: 'c', title: `t${id}`, priority, due_date: days == null ? null : iso(days), est_hours: hours, done });
+  const mk = (id, priority, days, hours, done = false) => ({ id, course: 'c', title: `t${id}`, priority, due_date: days == null ? null : isoInDays(days), est_hours: hours, done });
   const out = schedule([mk(1, 'عادية', 30, 1), mk(2, 'عالية', 1, 5), mk(3, 'عالية', 1, 2), mk(4, 'عالية', 0, 1, true)]);
   assert.deepEqual(out.map((s) => s.task.id), [3, 2, 1]); // 3 قبل 2 (نفس الدرجة، أقصر وقتاً)، والمنجزة مستبعدة
 });
@@ -70,6 +69,35 @@ test('planner: hours follow need and sum close to budget', () => {
   assert.equal(plan.focus[0].domain, 'Math');
   assert.ok(plan.focus[0].hours > plan.focus[1].hours);
   assert.ok(Math.abs(plan.focus.reduce((a, f) => a + f.hours, 0) - 10) <= 1);
+});
+
+// توزيع فرق التقريب: مجموع الساعات يساوي المطلوب بالضبط
+test('planner: rounding remainder is redistributed so the total matches exactly', () => {
+  const four = (p) => ({ AI: { probability: p, observations: 3 }, Math: { probability: p, observations: 3 }, Programming: { probability: p, observations: 3 }, Systems: { probability: p, observations: 3 } });
+  const equalRisk = { AI: 0.5, Math: 0.5, Programming: 0.5, Systems: 0.5 };
+  // كانت 4 × 0.5 = ساعتين بدل ساعة واحدة
+  assert.equal(buildWeeklyPlan(four(0.5), equalRisk, [], 1).focus.reduce((a, f) => a + f.hours, 0), 1);
+  const rng = new Random(11);
+  for (let i = 0; i < 300; i++) {
+    const mastery = Object.fromEntries(['AI', 'Math', 'Programming', 'Systems'].map((d) => [d, { probability: rng.float(), observations: 3 }]));
+    const risk = Object.fromEntries(['AI', 'Math', 'Programming', 'Systems'].map((d) => [d, rng.float()]));
+    const hours = rng.int(1, 61);
+    const plan = buildWeeklyPlan(mastery, risk, [], hours);
+    assert.equal(plan.focus.reduce((a, f) => a + f.hours, 0), hours, `hours=${hours}`);
+    assert.ok(plan.focus.every((f) => f.hours >= 0 && f.hours * 2 === Math.round(f.hours * 2)));
+  }
+});
+
+// التواريخ: "اليوم" بتوقيت الرياض، ورفض التواريخ غير الموجودة
+test('dates: Riyadh "today" and real calendar dates only', () => {
+  // 22:30 UTC يوم 29 = 01:30 فجراً يوم 30 في الرياض (كان الخادم بتوقيت UTC يعتبره يوم 29)
+  assert.equal(todayIso(new Date('2026-11-29T22:30:00Z')), '2026-11-30');
+  assert.equal(todayIso(new Date('2026-11-29T20:59:00Z')), '2026-11-29');
+  assert.equal(isoInDays(1, new Date('2026-12-31T21:30:00Z')), '2027-01-02');
+  assert.equal(daysBetween('2026-11-30', new Date('2026-11-29T22:30:00Z')), 0);
+  assert.equal(daysBetween('2026-03-01', '2026-02-28'), 1);
+  for (const bad of ['2026-02-30', '2026-13-01', '2026-00-10', '2026-04-31', '2025-02-29', '2026-1-5', 'abc', '']) assert.equal(isValidIsoDate(bad), false, bad);
+  for (const ok of ['2028-02-29', '2026-12-31', '2026-01-01']) assert.equal(isValidIsoDate(ok), true, ok);
 });
 
 test('planner: strong domains still get a minimum review block, total stays', () => {

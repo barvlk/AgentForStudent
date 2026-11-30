@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { config, WEB_ROOT } from './config.js';
-import { audit, backend } from './db.js';
+import { audit, backend, get } from './db.js';
 import * as auth from './auth.js';
 import * as svc from './services.js';
 import { chat, clearChat, geminiAvailable } from './chat.js';
@@ -50,6 +50,21 @@ const parseCookies = (h = '') => Object.fromEntries(h.split(';').map((c) => c.tr
 const setCookie = (token, maxAge) =>
   `${COOKIE}=${token}; Path=/; HttpOnly; SameSite=Strict; Max-Age=${maxAge}${config.secureCookie ? '; Secure' : ''}`;
 
+// عنوان الزائر الحقيقي لحد الطلبات.
+// على Render يمر كل طلب عبر proxy، فيكون req.socket.remoteAddress عنوان الـ proxy نفسه لكل الزوار،
+// ويصير حد الطلبات حداً واحداً مشتركاً بينهم (زائر واحد يستنفده فيُحجب الجميع).
+// الـ proxy يضيف عنوان من اتصل به في **آخر** X-Forwarded-For. أما أول القائمة (وكل ما قبل الأخير)
+// فيكتبه العميل نفسه ويستطيع تزويره ليتجاوز الحد، لذلك نأخذ الآخر فقط.
+// ولا نثق بالترويسة إلا في الإنتاج (NODE_ENV=production) حيث نعرف أن هناك proxy؛ محلياً يرسلها أي أحد.
+export function clientIp(req, trustProxy = config.trustProxy) {
+  const xff = req.headers['x-forwarded-for'];
+  if (trustProxy && typeof xff === 'string') {
+    const last = xff.split(',').map((s) => s.trim()).filter(Boolean).pop();
+    if (last) return last;
+  }
+  return req.socket?.remoteAddress ?? '';
+}
+
 // تحديد معدل الطلبات لكل IP (نافذة منزلقة بسيطة) — حماية إضافية من التخمين والإغراق
 const hits = new Map();
 function rateLimit(ip, key, max, windowMs) {
@@ -61,15 +76,28 @@ function rateLimit(ip, key, max, windowMs) {
 }
 setInterval(() => { const now = Date.now(); for (const [k, v] of hits) if (!v.some((t) => now - t < 120000)) hits.delete(k); }, 60000).unref();
 
+// معرّف المسار (/api/tasks/:id): نتحقق أنه عدد صحيح موجب قبل الاستعلام.
+// إصلاح: كان Number('abc') = NaN يُرسل للقاعدة، فيعطي 404 على SQLite لكن خطأ 500 على PostgreSQL (العمود integer).
+function parseId(raw) {
+  const id = Number(raw);
+  if (!/^\d+$/.test(String(raw)) || !Number.isSafeInteger(id) || id <= 0) throw new HttpError(400, 'معرّف غير صالح.');
+  return id;
+}
+
 // ---------- المسارات ----------
 const routes = [];
 const route = (method, pattern, handler, { public: isPublic = false, allowMustChange = false } = {}) =>
   routes.push({ method, re: new RegExp(`^${pattern.replace(/:(\w+)/g, '(?<$1>[^/]+)')}$`), handler, isPublic, allowMustChange });
 
-route('GET', '/api/health', () => ({ ok: true, ai: !!config.geminiKey, ai_available: geminiAvailable() }), { public: true });
+// فحص الصحة لـ Render (healthCheckPath في render.yaml): يستعلم القاعدة فعلاً بـ SELECT 1،
+// فلو انقطعت القاعدة يرجع 503 ويعرف Render أن الخدمة غير سليمة (بدل 200 دائماً).
+route('GET', '/api/health', async () => {
+  try { await get('SELECT 1 AS ok'); } catch (e) { console.error('[health] database check failed:', e.message); throw new HttpError(503, 'قاعدة البيانات غير متاحة.'); }
+  return { ok: true, db: backend, ai: !!config.geminiKey, ai_available: geminiAvailable() };
+}, { public: true });
 
 route('GET', '/api/config', () => ({
-  demo: { id: config.demoId, password: config.demoPassword }, ai: !!config.geminiKey, priorities: PRIORITIES, domain_labels: DOMAIN_LABELS,
+  demo: config.demoEnabled ? { id: config.demoId, password: config.demoPassword } : null, ai: !!config.geminiKey, priorities: PRIORITIES, domain_labels: DOMAIN_LABELS,
 }), { public: true });
 
 route('POST', '/api/login', async (ctx) => {
@@ -77,7 +105,7 @@ route('POST', '/api/login', async (ctx) => {
   const { student_id, password } = await readJson(ctx.req);
   const sid = Number(String(student_id ?? '').trim());
   if (!Number.isSafeInteger(sid) || sid <= 0 || typeof password !== 'string' || !password) throw new HttpError(400, 'أدخل رقماً جامعياً صحيحاً وكلمة المرور.');
-  if (sid === config.demoId) await auth.ensureFixedPassword(sid, config.demoPassword);
+  if (config.demoEnabled && sid === config.demoId) await auth.ensureFixedPassword(sid, config.demoPassword);
   const r = await auth.authenticate(sid, password);
   if (r.status === 'locked') throw new HttpError(423, `تم قفل الحساب مؤقتاً بسبب محاولات متكررة. حاول بعد ${r.minutesLeft} دقيقة.`);
   if (r.status !== 'ok' || !(await svc.profile(sid))) throw new HttpError(401, 'الرقم الجامعي أو كلمة المرور غير صحيحة.'); // رسالة موحّدة
@@ -132,17 +160,18 @@ route('GET', '/api/plan', async (ctx) => {
 
 route('GET', '/api/tasks', async (ctx) => ({ tasks: await svc.scheduledTasks(ctx.session.studentId) }));
 route('POST', '/api/tasks', async (ctx) => {
+  rateLimit(ctx.ip, 'tasks', 30, 60000); // حماية من إغراق القاعدة بالمهام (30 إضافة بالدقيقة لكل IP)
   const body = await readJson(ctx.req);
   try { const id = await svc.addTask(ctx.session.studentId, body); await audit('task_added', ctx.session.studentId); return { ok: true, id: Number(id) }; }
   catch (e) { if (e instanceof svc.ValidationError) throw new HttpError(400, e.message); throw e; }
 });
 route('PATCH', '/api/tasks/:id', async (ctx) => {
   const { done } = await readJson(ctx.req);
-  if (!(await svc.setTaskDone(ctx.session.studentId, Number(ctx.params.id), done !== false))) throw new HttpError(404, 'المهمة غير موجودة.');
+  if (!(await svc.setTaskDone(ctx.session.studentId, parseId(ctx.params.id), done !== false))) throw new HttpError(404, 'المهمة غير موجودة.');
   return { ok: true };
 });
 route('DELETE', '/api/tasks/:id', async (ctx) => {
-  if (!(await svc.deleteTask(ctx.session.studentId, Number(ctx.params.id)))) throw new HttpError(404, 'المهمة غير موجودة.');
+  if (!(await svc.deleteTask(ctx.session.studentId, parseId(ctx.params.id)))) throw new HttpError(404, 'المهمة غير موجودة.');
   return { ok: true };
 });
 
@@ -153,7 +182,7 @@ route('POST', '/api/gpa/scenarios', async (ctx) => {
   catch (e) { if (e instanceof svc.ValidationError) throw new HttpError(400, e.message); throw e; }
 });
 route('DELETE', '/api/gpa/scenarios/:id', async (ctx) => {
-  if (!(await svc.deleteScenario(ctx.session.studentId, Number(ctx.params.id)))) throw new HttpError(404, 'السيناريو غير موجود.');
+  if (!(await svc.deleteScenario(ctx.session.studentId, parseId(ctx.params.id)))) throw new HttpError(404, 'السيناريو غير موجود.');
   return { ok: true };
 });
 
@@ -166,7 +195,10 @@ route('DELETE', '/api/chat', (ctx) => { clearChat(ctx.session.id); return { ok: 
 
 // ---------- الملفات الثابتة ----------
 function serveStatic(req, res, pathname) {
-  const rel = pathname === '/' ? 'index.html' : decodeURIComponent(pathname).replace(/^\/+/, '');
+  // إصلاح: رابط بترميز % غير صالح (مثل /%E0) كان يرمي URIError فيرجع 500
+  let decoded;
+  try { decoded = decodeURIComponent(pathname); } catch { throw new HttpError(400, 'رابط غير صالح.'); }
+  const rel = pathname === '/' ? 'index.html' : decoded.replace(/^\/+/, '');
   const file = path.resolve(CLIENT_DIR, rel);
   if (!file.startsWith(CLIENT_DIR + path.sep) || !fs.existsSync(file) || !fs.statSync(file).isFile()) {
     return send(res, 200, fs.readFileSync(path.join(CLIENT_DIR, 'index.html')), { 'Content-Type': MIME['.html'] }); // SPA fallback
@@ -182,11 +214,17 @@ export const server = http.createServer(async (req, res) => {
       return serveStatic(req, res, url.pathname);
     }
     // حماية CSRF إضافية: الطلبات المغيِّرة يجب أن تأتي من نفس الأصل
-    if (req.method !== 'GET' && req.headers.origin && new URL(req.headers.origin).host !== req.headers.host) throw new HttpError(403, 'أصل الطلب غير مسموح.');
+    // إصلاح: Origin غير قابل للتحليل (مثل "null" من iframe معزول أو صفحة file://) كان يرمي TypeError فيرجع 500؛
+    // الآن نعامله كأصل غير مسموح (403)
+    if (req.method !== 'GET' && req.headers.origin) {
+      let originHost = null;
+      try { originHost = new URL(req.headers.origin).host; } catch { /* أصل غير صالح */ }
+      if (originHost !== req.headers.host) throw new HttpError(403, 'أصل الطلب غير مسموح.');
+    }
     const r = routes.find((x) => x.method === req.method && x.re.test(url.pathname));
     if (!r) throw new HttpError(404, 'غير موجود.');
     const token = parseCookies(req.headers.cookie)[COOKIE];
-    const ctx = { req, url, params: r.re.exec(url.pathname).groups ?? {}, ip: req.socket.remoteAddress ?? '', headers: {}, token, session: null };
+    const ctx = { req, url, params: r.re.exec(url.pathname).groups ?? {}, ip: clientIp(req), headers: {}, token, session: null };
     if (!r.isPublic) {
       ctx.session = await auth.getSession(token);
       if (!ctx.session) throw new HttpError(401, 'انتهت الجلسة. سجّل دخولك مرة أخرى.');
@@ -207,10 +245,12 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
   const t0 = Date.now();
   await svc.bootstrap();
   setInterval(() => auth.purgeExpiredSessions().catch(() => {}), 10 * 60000).unref();
+  // إعادة تعيين حساب العرض مرة كل يوم (بالإضافة لإعادة تعيينه عند التشغيل داخل bootstrap)
+  setInterval(() => svc.resetDemo().catch((e) => console.warn('[demo] reset failed:', e.message)), 24 * 60 * 60000).unref();
   console.log(`✔ قاعدة البيانات: ${backend} · تم تجهيز البيانات وتدريب نموذج التنبؤ في ${Date.now() - t0}ms — ROC-AUC = ${svc.riskModel.metrics.roc_auc}`);
   server.listen(config.port, () => {
     console.log(`✔ AgentForStudent جاهز على http://localhost:${config.port}`);
     console.log(config.geminiKey ? '✔ Gemini مفعّل (مع محرك محلي احتياطي)' : 'ℹ بدون GEMINI_API_KEY: المحادثة تعمل بالمحرك المحلي');
-    console.log(`ℹ الحساب التجريبي: ${config.demoId} / ${config.demoPassword}`);
+    console.log(config.demoEnabled ? `ℹ الحساب التجريبي: ${config.demoId} / ${config.demoPassword}` : 'ℹ الحساب التجريبي غير مفعّل (اضبط AFS_DEMO_STUDENT_ID و AFS_DEMO_PASSWORD لتفعيله)');
   });
 }

@@ -8,10 +8,39 @@ const NO_DEADLINE_URGENCY = 0.15, W_IMPORTANCE = 0.55, W_URGENCY = 0.45;
 
 export const urgency = (d) => (d == null ? NO_DEADLINE_URGENCY : d <= 0 ? 1 : 1 / (1 + d / 3));
 
+// ---------- التواريخ بتوقيت مكة (Asia/Riyadh) ----------
+// إصلاح: كان "اليوم" يُحسب بتوقيت الخادم، وRender يعمل بتوقيت UTC، فبين 12 و3 فجراً بتوقيت السعودية
+// كانت "متأخرة/اليوم/بكرة" تخطئ بيوم. الآن نحسب تاريخ اليوم في الرياض صراحة (لا يوجد توقيت صيفي هناك).
+export const TIME_ZONE = 'Asia/Riyadh';
+const riyadhFmt = new Intl.DateTimeFormat('en-CA', { timeZone: TIME_ZONE, year: 'numeric', month: '2-digit', day: '2-digit' });
+
+// تاريخ اليوم في الرياض بصيغة YYYY-MM-DD
+export const todayIso = (now = new Date()) => riyadhFmt.format(now);
+
+const ISO_RE = /^(\d{4})-(\d{2})-(\d{2})$/;
+// رقم اليوم منذ 1970 لتاريخ YYYY-MM-DD (حساب UTC بحت فلا يتأثر بتوقيت الجهاز)، أو null إن كان تاريخاً غير حقيقي
+export function dayNumber(isoDate) {
+  const m = ISO_RE.exec(String(isoDate));
+  if (!m) return null;
+  const [y, mo, d] = [Number(m[1]), Number(m[2]), Number(m[3])];
+  const t = Date.UTC(y, mo - 1, d);
+  const back = new Date(t);
+  // Date.UTC "يصحّح" 2026-02-30 إلى 2026-03-02؛ فإن تغيّر اليوم أو الشهر فالتاريخ غير موجود
+  if (back.getUTCFullYear() !== y || back.getUTCMonth() !== mo - 1 || back.getUTCDate() !== d) return null;
+  return t / 86400000;
+}
+export const isValidIsoDate = (s) => dayNumber(s) != null;
+
+// التاريخ بعد n يوم من اليوم (بتوقيت الرياض)
+export function isoInDays(n, now = new Date()) {
+  return new Date((dayNumber(todayIso(now)) + n) * 86400000).toISOString().slice(0, 10);
+}
+
+// today: كائن Date (يُحوَّل لتاريخ الرياض) أو نص YYYY-MM-DD
 export function daysBetween(isoDate, today = new Date()) {
-  const t = new Date(today.getFullYear(), today.getMonth(), today.getDate());
-  const [y, m, d] = isoDate.split('-').map(Number);
-  return Math.round((new Date(y, m - 1, d) - t) / 86400000);
+  const base = dayNumber(today instanceof Date ? todayIso(today) : today);
+  const target = dayNumber(isoDate);
+  return base == null || target == null ? null : target - base;
 }
 
 export function dueLabel(d) {

@@ -11,8 +11,8 @@ try {
     if (migrations.length) console.log(`مهاجرات طُبِّقت الآن: ${migrations.join(', ')}`);
     const applied = await all('SELECT id, applied_at FROM schema_migrations ORDER BY id');
     console.log(`المهاجرات المطبّقة: ${applied.map((m) => m.id).join(', ') || 'لا شيء'}`);
-    for (const t of ['students', 'courses', 'enrollments', 'users', 'sessions', 'tasks', 'audit']) {
-      console.log(`  ${t.padEnd(12)} ${(await all(`SELECT COUNT(*) AS c FROM ${t}`))[0].c}`);
+    for (const t of ['students', 'courses', 'enrollments', 'users', 'sessions', 'tasks', 'gpa_scenarios', 'audit']) {
+      console.log(`  ${t.padEnd(14)} ${(await all(`SELECT COUNT(*) AS c FROM ${t}`))[0].c}`);
     }
   } else if (cmd === 'sql') {
     const q = rest.join(' ').trim();

@@ -6,6 +6,8 @@ services:
     rootDir: web
     buildCommand: npm install --omit=dev
     startCommand: node --disable-warning=ExperimentalWarning server/index.js
+    # يستعلم القاعدة بـ SELECT 1 ويرجع 503 لو تعطّلت، فيعرف Render أن الخدمة غير سليمة
+    healthCheckPath: /api/health
     envVars:
       - key: NODE_VERSION
         value: "24"

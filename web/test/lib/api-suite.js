@@ -27,13 +27,39 @@ export function defineApiTests(label) {
     });
     return { status: res.status, data: await res.json().catch(() => ({})), cookie: res.headers.get('set-cookie')?.split(';')[0] };
   }
-  const login = async () => (await call('POST', '/api/login', { student_id: DEMO, password: config.demoPassword })).cookie;
+  // جلسة الحساب التجريبي تُنشأ مرة واحدة وتُعاد: حد الدخول 20 طلباً بالدقيقة لكل IP،
+  // ولو سجّل كل اختبار دخولاً جديداً لاستنفدنا الحد وفشلت الاختبارات اللاحقة بـ 429
+  let demoCookie = null;
+  const login = async () => (demoCookie ??= (await call('POST', '/api/login', { student_id: DEMO, password: config.demoPassword })).cookie);
   const otherStudents = async (n = 2) => (await dbm.all('SELECT student_id FROM students WHERE student_id <> ? ORDER BY student_id LIMIT ?', [DEMO, n])).map((r) => r.student_id);
 
   test(`[${label}] backend and migrations`, async () => {
     assert.equal(dbm.backend, { sqlite: 'SQLite', pglite: 'PostgreSQL (PGlite)', pg: 'PostgreSQL' }[label]);
     const m = await dbm.all('SELECT id FROM schema_migrations');
-    assert.deepEqual(m.map((r) => r.id).sort(), ['001_init', '002_gpa_scenarios']);
+    assert.deepEqual(m.map((r) => r.id).sort(), ['001_init', '002_gpa_scenarios', '003_attempted_hours']);
+  });
+
+  // إصلاح خطأ المعدل: طالب عنده A+ و F (كل منهما 3 ساعات) → المعدل 2.00 على 6 ساعات محتسبة و3 مجتازة.
+  // لو أخذ A+ في مقرر 3 ساعات: (4×3 + 0×3 + 4×3) ÷ 9 = 2.67 (وليس 3.00 كما كان يحسبها النظام بـ earned_hours).
+  test(`[${label}] GPA simulation counts failed courses (attempted vs earned hours)`, async () => {
+    const sid = 999000200;
+    await dbm.run('INSERT INTO students (student_id, name, level) VALUES (?,?,?)', [sid, 'طالب راسب', 'المستوى 1']);
+    await dbm.run('INSERT INTO enrollments (student_id, course_code, term_no, score, letter, points) VALUES (?,?,?,?,?,?), (?,?,?,?,?,?)',
+      [sid, 'CS1011', 1, 97, 'A+', 4, sid, 'MTH1141', 1, 40, 'F', 0]);
+    await auth.createUser(sid, 'Failed123');
+    try {
+      const p = await svc.profile(sid);
+      assert.equal(p.gpa, 2);
+      assert.equal(p.earned_hours, 3);
+      assert.equal(p.attempted_hours, 6);
+      const c = (await call('POST', '/api/login', { student_id: sid, password: 'Failed123' })).cookie;
+      const r = (await call('POST', '/api/chat', { message: 'لو اخذت A+ في مادة 3 ساعات كم يصير معدلي؟' }, c)).data;
+      assert.ok(r.tools.includes('simulate_gpa'));
+      assert.match(r.reply, /2\.67/);
+      assert.doesNotMatch(r.reply, /3\.00/);
+    } finally {
+      await dbm.run('DELETE FROM students WHERE student_id = ?', [sid]); // الحذف المتتابع يزيل التسجيلات والحساب والجلسات
+    }
   });
 
   test(`[${label}] data is loaded into normalized tables`, async () => {
@@ -76,6 +102,13 @@ export function defineApiTests(label) {
       throw new Error('boom');
     }), /boom/);
     assert.equal(await dbm.get('SELECT 1 AS x FROM students WHERE student_id = ?', [999000101]), undefined);
+  });
+
+  test(`[${label}] health check queries the database`, async () => {
+    const res = await call('GET', '/api/health');
+    assert.equal(res.status, 200);
+    assert.equal(res.data.ok, true);
+    assert.equal(res.data.db, dbm.backend);
   });
 
   test(`[${label}] security headers + static page`, async () => {
@@ -199,6 +232,27 @@ export function defineApiTests(label) {
     assert.ok(!(await call('GET', '/api/gpa/scenarios', undefined, c)).data.scenarios.some((s) => s.id === oid));
     assert.equal((await call('DELETE', `/api/gpa/scenarios/${add.data.id}`, undefined, c)).status, 200);
   });
+  // حساب العرض: حد 50 مهمة معلقة، وإعادة التعيين تمسح ما أضافه الزوار ولا تلمس بقية الطلاب
+  test(`[${label}] demo account: task cap and reset`, async () => {
+    const c = await login();
+    const pending = async (sid) => (await dbm.get('SELECT COUNT(*) AS c FROM tasks WHERE student_id = ? AND done = 0', [sid])).c;
+    for (let n = await pending(DEMO); n < svc.MAX_TASKS; n++) await svc.addTask(DEMO, { course: 'زائر', title: `مهمة ${n}`, priority: 'عادية' });
+    const over = await call('POST', '/api/tasks', { course: 'زائر', title: 'زيادة', priority: 'عادية' }, c);
+    assert.equal(over.status, 400);
+    assert.match(over.data.error, /50/);
+    await svc.saveScenario(DEMO, { name: 'زائر', scale: 4, prev_gpa: 3, prev_hours: 30, courses: [{ hours: 3, letter: 'A' }] });
+
+    const [other] = await otherStudents(1);
+    const otherBefore = (await dbm.get('SELECT COUNT(*) AS c FROM tasks WHERE student_id = ?', [other])).c;
+    assert.equal(await svc.resetDemo(), true);
+    const { DEMO_TASKS } = await import('../../server/sample.js');
+    assert.equal((await dbm.get('SELECT COUNT(*) AS c FROM tasks WHERE student_id = ?', [DEMO])).c, DEMO_TASKS.length);
+    assert.equal((await dbm.get('SELECT COUNT(*) AS c FROM gpa_scenarios WHERE student_id = ?', [DEMO])).c, 0);
+    assert.equal((await dbm.get('SELECT COUNT(*) AS c FROM tasks WHERE student_id = ?', [other])).c, otherBefore);
+    // الجلسة القائمة تبقى صالحة بعد إعادة التعيين (الزوار يدخلون بنفس الحساب في نفس الوقت)
+    assert.equal((await call('GET', '/api/me', undefined, c)).status, 200);
+  });
+
   test(`[${label}] local chat engine answers greetings and compound questions`, async () => {
     const c = await login();
     const ask = async (message) => (await call('POST', '/api/chat', { message }, c)).data;
@@ -210,5 +264,87 @@ export function defineApiTests(label) {
     assert.ok(both.reply.includes('---'));
     assert.ok(!(await ask('كيف حالك')).reply.includes('لم يتضح'));
     assert.ok((await ask('qwertyuiop')).reply.includes('لم يتضح'));
+  });
+
+  // تحسينات المهام وكلمة المرور
+  test(`[${label}] tasks reject impossible dates, keep 0 hours; new password must differ`, async () => {
+    const c = await login();
+    const bad = await call('POST', '/api/tasks', { course: 'a', title: 'b', priority: 'عادية', due_date: '2026-02-30' }, c);
+    assert.equal(bad.status, 400);
+    const id = await svc.addTask(DEMO, { course: 'a', title: 'صفر', priority: 'عادية', est_hours: 0 });
+    assert.equal((await dbm.get('SELECT est_hours FROM tasks WHERE id = ?', [id])).est_hours, 0); // كان يُخزَّن null
+    await svc.deleteTask(DEMO, id);
+
+    const [, , sid] = await otherStudents(3);
+    await auth.createUser(sid, 'Same12345', true);
+    const sc = (await call('POST', '/api/login', { student_id: sid, password: 'Same12345' })).cookie;
+    const same = await call('POST', '/api/change-password', { old_password: 'Same12345', new_password: 'Same12345' }, sc);
+    assert.equal(same.status, 400);
+    assert.match(same.data.error, /تختلف/);
+    assert.equal((await call('POST', '/api/change-password', { old_password: 'Same12345', new_password: 'Other12345' }, sc)).status, 200);
+  });
+
+  // سجل المحادثة: يُحذف مع الجلسة المنتهية، ويُقص ليبدأ دائماً برسالة مستخدم نصية
+  test(`[${label}] chat history is purged with expired sessions and trimmed safely`, async () => {
+    const chat = await import('../../server/chat.js');
+    const fresh = await auth.getSession(await auth.createSession(DEMO));
+    const old = await auth.getSession(await auth.createSession(DEMO));
+    chat.chatHistories.set(fresh.id, [{ role: 'user', parts: [{ text: 'x' }] }]);
+    chat.chatHistories.set(old.id, [{ role: 'user', parts: [{ text: 'y' }] }]);
+    await dbm.run('UPDATE sessions SET last_seen = ? WHERE token_hash = ?', [Date.now() - (config.sessionTimeoutMinutes + 1) * 60000, old.id]);
+    await auth.purgeExpiredSessions();
+    assert.equal(chat.chatHistories.has(old.id), false);
+    assert.equal(chat.chatHistories.has(fresh.id), true);
+    chat.clearChat(fresh.id);
+
+    const u = (t) => ({ role: 'user', parts: [{ text: t }] });
+    const call1 = { role: 'model', parts: [{ functionCall: { name: 'calculate', args: {} } }] };
+    const resp1 = { role: 'user', parts: [{ functionResponse: { name: 'calculate', response: { result: '1' } } }] };
+    const m = (t) => ({ role: 'model', parts: [{ text: t }] });
+    const turns = [u('a'), call1, resp1, m('A'), u('b'), call1, resp1, m('B')];
+    // القص لآخر 6 كان سيبدأ بردّ أداة؛ الآن يبدأ من رسالة المستخدم "b"
+    assert.deepEqual(chat.trimHistory(turns, 6), [u('b'), call1, resp1, m('B')]);
+    assert.deepEqual(chat.trimHistory(turns, 100), turns);
+    assert.deepEqual(chat.trimHistory([call1, resp1, m('A')], 10), []);
+  });
+
+  // مدخلات غير صالحة يجب أن ترجع 4xx وليس 500
+  test(`[${label}] malformed input gives 4xx, not 500`, async () => {
+    const c = await login();
+    // 1) Origin غير قابل للتحليل
+    const nullOrigin = await fetch(base + '/api/logout', { method: 'POST', headers: { origin: 'null', 'content-type': 'application/json', cookie: c }, body: '{}' });
+    assert.equal(nullOrigin.status, 403);
+    // 2) ترميز % غير صالح في الرابط
+    assert.equal((await fetch(base + '/%E0')).status, 400);
+    // 3) معرّف ليس عدداً صحيحاً موجباً
+    for (const id of ['abc', '1.5', '-1', '0', '1e3', '99999999999999999999']) {
+      assert.equal((await call('DELETE', `/api/tasks/${id}`, undefined, c)).status, 400, `DELETE /api/tasks/${id}`);
+      assert.equal((await call('PATCH', `/api/tasks/${id}`, { done: true }, c)).status, 400, `PATCH /api/tasks/${id}`);
+      assert.equal((await call('DELETE', `/api/gpa/scenarios/${id}`, undefined, c)).status, 400, `DELETE /api/gpa/scenarios/${id}`);
+    }
+    // معرّف صالح غير موجود يبقى 404
+    assert.equal((await call('DELETE', '/api/tasks/987654321', undefined, c)).status, 404);
+  });
+
+  // عنوان الزائر خلف proxy حق Render: آخر عنوان في X-Forwarded-For، وفي الإنتاج فقط
+  test(`[${label}] client IP: last X-Forwarded-For entry, only when behind the proxy`, async () => {
+    const { clientIp } = await import('../../server/index.js');
+    const req = (xff) => ({ headers: xff === undefined ? {} : { 'x-forwarded-for': xff }, socket: { remoteAddress: '10.0.0.1' } });
+    // الزائر زوّر أول القائمة، والـ proxy أضاف العنوان الحقيقي في آخرها
+    assert.equal(clientIp(req('1.1.1.1, 203.0.113.7'), true), '203.0.113.7');
+    assert.equal(clientIp(req(' 203.0.113.7 '), true), '203.0.113.7');
+    assert.equal(clientIp(req(undefined), true), '10.0.0.1');
+    assert.equal(clientIp(req(' , '), true), '10.0.0.1');
+    // خارج الإنتاج لا نثق بالترويسة أبداً
+    assert.equal(clientIp(req('1.1.1.1, 203.0.113.7'), false), '10.0.0.1');
+  });
+
+  // يجب أن يبقى آخر اختبار في المجموعة: يستهلك حد الطلبات لعنوان 127.0.0.1 فيتأثر أي اختبار يضيف مهام بعده
+  test(`[${label}] adding tasks is rate limited`, async () => {
+    // جلسة مباشرة بدل /api/login: الاختبارات السابقة قد تكون استنفدت حد الدخول (20 بالدقيقة)
+    const c = `afs_session=${await auth.createSession(DEMO)}`;
+    let last;
+    for (let i = 0; i < 31; i++) last = await call('POST', '/api/tasks', { course: '', title: '', priority: 'عادية' }, c);
+    assert.equal(last.status, 429);
   });
 }

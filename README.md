@@ -49,7 +49,7 @@
 | خطة المذاكرة | توزيع ساعات الأسبوع حسب خطر التعثر وفجوة الإتقان (نمط ReAct) مع حد أدنى للمراجعة في كل مجال |
 | قاعدة البيانات | **SQL** مطبّعة (طلاب، مقررات، تسجيلات، مهام، حسابات) بمفاتيح أجنبية وقيود CHECK وعروض (Views) ومهاجرات؛ **SQLite** محلياً و**PostgreSQL** للحفظ الدائم عبر `DATABASE_URL` |
 | الأمان | كلمات مرور **scrypt**، قفل الحساب، جلسات HttpOnly بانتهاء خمول، سجل تدقيق، Content-Security-Policy، منع XSS وSQL Injection وIDOR |
-| الجودة | **50 اختباراً** للموقع (Node) تعمل على SQLite وPostgreSQL، و**55** لنسخة بايثون، وكلاهما على GitHub Actions |
+| الجودة | **69 اختباراً** للموقع (Node) تعمل على SQLite وPostgreSQL، و**57** لنسخة بايثون، وكلاهما على GitHub Actions |
 
 ## حاسبة المعدل
 
@@ -91,7 +91,7 @@ flowchart LR
 ## هيكل المشروع
 
 ```
-├── web/                       # النسخة الجديدة: Node.js + HTML/CSS/JS (بدون مكتبات خارجية)
+├── web/                       # النسخة الجديدة: Node.js + HTML/CSS/JS (الواجهة بدون مكتبات)
 │   ├── server/                # index.js · auth.js · db.js · services.js · chat.js · sample.js
 │   │   └── ml/                # bkt · forest · risk · scheduler · planner · knowledge · calc
 │   ├── client/                # index.html · styles.css · js/ (main, dashboard, tasks, gpacalc, chat, charts ...)
@@ -106,14 +106,14 @@ flowchart LR
 
 ## التشغيل السريع
 
-### النسخة الجديدة (Node.js 22.5 أو أحدث)
+### النسخة الجديدة (Node.js 22.13 أو أحدث)
 
 ```bash
 git clone https://github.com/barvlk/AgentForStudent.git
 cd AgentForStudent/web
 npm install
 npm start            # http://localhost:3000
-npm test             # 50 اختباراً (SQLite + PostgreSQL)
+npm test             # 69 اختباراً (SQLite + PostgreSQL)
 npm run test:e2e     # 14 اختبار واجهة بمتصفح حقيقي (يلزم: npx playwright install chromium)
 ```
 
@@ -145,7 +145,7 @@ pip install -r requirements-dev.txt
 
 python main.py setup --demo      # يولّد 100 طالب وهمي، مفتاح تشفير، ويشفّر البيانات وينشئ الحسابات
 python main.py web               # أو: streamlit run app.py
-python -m pytest -q              # 55 اختباراً
+python -m pytest -q              # 57 اختباراً
 ```
 
 افتح `data/initial_credentials.csv` وخذ أي رقم جامعي مع كلمة مروره المؤقتة. أوامر لوحة التحكم الأخرى (`student`, `train`, `users`, `backup`, `audit` ...) متوفرة عبر `python main.py`.

@@ -6,7 +6,7 @@ import { createUser, ensureFixedPassword } from './auth.js';
 import { generateStudents, demoStudentRows, DEMO_TASKS, PLAN, assignDomain } from './sample.js';
 import { estimateAll } from './ml/bkt.js';
 import { RiskModel } from './ml/risk.js';
-import { schedule, PRIORITIES } from './ml/scheduler.js';
+import { schedule, PRIORITIES, isValidIsoDate, isoInDays } from './ml/scheduler.js';
 import { buildWeeklyPlan } from './ml/planner.js';
 import { KnowledgeBase } from './ml/knowledge.js';
 import { cumulative } from '../client/js/gpa.js';
@@ -16,8 +16,8 @@ export class ValidationError extends Error {}
 export const knowledge = new KnowledgeBase();
 export let riskModel = null;
 
-const iso = (d) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
-const inDays = (n) => { const d = new Date(); d.setDate(d.getDate() + n); return iso(d); };
+// مواعيد المهام التجريبية محسوبة من "اليوم" بتوقيت الرياض (وليس توقيت الخادم UTC)
+const inDays = (n) => isoInDays(n);
 
 // ---------------------------------------------------------------- تحميل البيانات (Seed)
 // المقررات (من الخطة الدراسية) تُدخَل مرة واحدة، والطلاب والتسجيلات فوقها بمفاتيح أجنبية.
@@ -36,17 +36,26 @@ async function insertRecords(rows) {
   });
 }
 
+export const MAX_TASKS = 50;
+
 export async function addTask(studentId, { course, title, priority, due_date, est_hours }) {
   course = String(course ?? '').trim().slice(0, 100);
   title = String(title ?? '').trim().slice(0, 200);
   if (!course || !title) throw new ValidationError('اسم المادة والمهمة مطلوبان.');
   if (!PRIORITIES.includes(priority)) throw new ValidationError('أهمية غير صالحة.');
-  if (due_date && !/^\d{4}-\d{2}-\d{2}$/.test(due_date)) throw new ValidationError('صيغة التاريخ غير صحيحة.');
+  // إصلاح: الصيغة وحدها كانت تقبل تواريخ غير موجودة مثل 2026-02-30 أو 2026-13-45
+  if (due_date && !isValidIsoDate(due_date)) throw new ValidationError('التاريخ غير صحيح.');
   const hours = est_hours === '' || est_hours == null ? null : Number(est_hours);
   if (hours != null && !(hours >= 0 && hours <= 200)) throw new ValidationError('الوقت المتوقع غير صالح.');
+  // حد أقصى للمهام المعلقة لكل طالب: يمنع إغراق القاعدة (خاصة حساب العرض المشترك بين كل الزوار).
+  // نعدّ المعلقة فقط لأن المنجزة لا تظهر في الواجهة، فلو عددناها لما استطاع الطالب حذفها للتحرر من الحد.
+  if ((await get('SELECT COUNT(*) AS c FROM tasks WHERE student_id = ? AND done = 0', [studentId])).c >= MAX_TASKS) {
+    throw new ValidationError(`الحد الأقصى ${MAX_TASKS} مهمة معلقة؛ أنجز أو احذف بعضها أولاً.`);
+  }
   return insert(
     'INSERT INTO tasks (student_id, course, title, priority, due_date, est_hours, created_at) VALUES (?,?,?,?,?,?,?)',
-    [studentId, course, title, priority, due_date || null, hours || null, Date.now()],
+    // إصلاح: كان `hours || null` يحوّل الصفر إلى null فتضيع قيمة "0 ساعة" المدخلة
+    [studentId, course, title, priority, due_date || null, hours, Date.now()],
   );
 }
 
@@ -67,14 +76,26 @@ export async function bootstrap() {
       }
     }
   }
-  if (!(await get('SELECT 1 AS x FROM students WHERE student_id = ?', [config.demoId]))) await insertRecords(demoStudentRows(config.demoId, config.demoName));
-  if (!(await get('SELECT 1 AS x FROM users WHERE student_id = ?', [config.demoId]))) await createUser(config.demoId, config.demoPassword);
-  await ensureFixedPassword(config.demoId, config.demoPassword);
-  if (!(await get('SELECT 1 AS x FROM tasks WHERE student_id = ?', [config.demoId]))) {
-    for (const [course, title, priority, days, hours] of DEMO_TASKS) await addTask(config.demoId, { course, title, priority, due_date: inDays(days), est_hours: hours });
-  }
+  await resetDemo(); // حساب العرض يبدأ نظيفاً مع كل تشغيل للخادم
   // تدريب نموذج التنبؤ مرة واحدة عند الإقلاع
   riskModel = new RiskModel(config.atRiskThreshold).fit(await all('SELECT * FROM v_records'));
+}
+
+// إعادة تعيين حساب العرض: يُستدعى عند تشغيل الخادم ومرة كل يوم (وليس عند كل دخول،
+// لأن الزوار يدخلون بنفس الحساب في نفس الوقت فيمسح أحدهم عمل الآخر).
+// السبب: الحساب مشترك بين كل زوار الموقع، فأي مهام أو سيناريوهات يضيفها زائر يراها الجميع.
+// لا نحذف الجلسات، فمن كان داخلاً يكمل ويرى البيانات النظيفة.
+export async function resetDemo() {
+  if (!config.demoEnabled) return false;
+  const id = config.demoId;
+  if (!(await get('SELECT 1 AS x FROM students WHERE student_id = ?', [id]))) await insertRecords(demoStudentRows(id, config.demoName));
+  await ensureFixedPassword(id, config.demoPassword); // ينشئ الحساب إن لم يوجد، ويفك أي قفل
+  await tx(async (a) => {
+    await a.run('DELETE FROM tasks WHERE student_id = ?', [id]);
+    await a.run('DELETE FROM gpa_scenarios WHERE student_id = ?', [id]);
+  });
+  for (const [course, title, priority, days, hours] of DEMO_TASKS) await addTask(id, { course, title, priority, due_date: inDays(days), est_hours: hours });
+  return true;
 }
 
 // ---------------------------------------------------------------- الاستعلامات
@@ -87,7 +108,9 @@ export async function profile(studentId) {
      WHERE e.student_id = ? AND e.points = 0 AND c.credits > 0 ORDER BY e.term_no`, [studentId]);
   return {
     student_id: studentId, name: s.name, first_name: s.name.split(' ')[0], level: s.level,
-    gpa: Math.round(s.gpa * 100) / 100, earned_hours: s.earned_hours,
+    // earned_hours: الساعات المجتازة (للعرض فقط). attempted_hours: مقام المعدل (كل الساعات المحتسبة ومنها الراسب)،
+    // وهي التي يجب أن تُستخدم مع gpa في أي حساب تراكمي (محاكاة المعدل، حاسبة المعدل).
+    gpa: Math.round(s.gpa * 100) / 100, earned_hours: s.earned_hours, attempted_hours: s.attempted_hours,
     courses_count: s.courses_count, failed_courses: failed.map((r) => r.course_name),
   };
 }

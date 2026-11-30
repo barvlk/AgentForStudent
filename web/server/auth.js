@@ -6,7 +6,7 @@
 //  - الجلسة: رمز عشوائي 256 بت في كوكي HttpOnly + SameSite=Strict، ويُخزَّن في القاعدة كـ SHA-256 فقط.
 //  - انتهاء الجلسة بعد فترة خمول.
 import crypto from 'node:crypto';
-import { get, run, audit } from './db.js';
+import { get, all, run, audit } from './db.js';
 import { config } from './config.js';
 
 const N = 16384, KEYLEN = 64;
@@ -73,9 +73,13 @@ export async function authenticate(studentId, password) {
 export async function changePassword(studentId, oldPw, newPw) {
   const u = await get('SELECT password_hash FROM users WHERE student_id = ?', [studentId]);
   if (!u || !verifyPassword(oldPw, u.password_hash)) return false;
+  // إصلاح (مطابقة لنسخة بايثون): كلمة المرور الجديدة يجب أن تختلف عن القديمة، وإلا فالتغيير الإجباري بلا معنى
+  if (newPw === oldPw) throw new PasswordPolicyError('كلمة المرور الجديدة يجب أن تختلف عن القديمة.');
   validatePassword(newPw);
   await run('UPDATE users SET password_hash = ?, must_change = 0 WHERE student_id = ?', [hashPassword(newPw), studentId]);
+  const ended = (await all('SELECT token_hash FROM sessions WHERE student_id = ?', [studentId])).map((r) => r.token_hash);
   await run('DELETE FROM sessions WHERE student_id = ?', [studentId]); // إنهاء كل الجلسات القديمة
+  notifyExpired(ended);
   await audit('password_changed', studentId);
   return true;
 }
@@ -98,6 +102,7 @@ export async function getSession(token) {
   const now = Date.now();
   if (now - s.last_seen > config.sessionTimeoutMinutes * 60000) {
     await run('DELETE FROM sessions WHERE token_hash = ?', [h]);
+    notifyExpired([h]);
     return null;
   }
   await run('UPDATE sessions SET last_seen = ? WHERE token_hash = ?', [now, h]);
@@ -107,5 +112,19 @@ export async function getSession(token) {
 
 export const destroySession = (token) => (token ? run('DELETE FROM sessions WHERE token_hash = ?', [sha(token)]) : null);
 
-// تنظيف الجلسات المنتهية (يُستدعى دورياً حتى لا تكبر الجدول)
-export const purgeExpiredSessions = () => run('DELETE FROM sessions WHERE last_seen < ?', [Date.now() - config.sessionTimeoutMinutes * 60000]);
+// مستمعون يُبلَّغون بمعرّفات الجلسات المنتهية (token_hash)، مثل سجل المحادثة في chat.js.
+// نستخدم مستمعاً بدل استيراد chat.js هنا حتى لا تنشأ حلقة استيراد (chat ← services ← auth).
+const expiryListeners = [];
+export const onSessionsExpired = (fn) => { expiryListeners.push(fn); };
+const notifyExpired = (ids) => { if (ids.length) for (const fn of expiryListeners) fn(ids); };
+
+// تنظيف الجلسات المنتهية (يُستدعى دورياً حتى لا تكبر الجدول).
+// إصلاح: كانت الجلسة تُحذف من القاعدة ويبقى سجل محادثتها في الذاكرة للأبد (تسريب ذاكرة بطيء)،
+// الآن نبلّغ المستمعين بمعرّفاتها فيُحذف سجلها أيضاً.
+export async function purgeExpiredSessions() {
+  const cutoff = Date.now() - config.sessionTimeoutMinutes * 60000;
+  const expired = (await all('SELECT token_hash FROM sessions WHERE last_seen < ?', [cutoff])).map((r) => r.token_hash);
+  const r = await run('DELETE FROM sessions WHERE last_seen < ?', [cutoff]);
+  notifyExpired(expired);
+  return r;
+}
