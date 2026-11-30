@@ -2,7 +2,7 @@
 //
 // سبب المشكلة القديمة: كانت المحادثة تعتمد كلياً على Gemini، فإذا انتهت الحصة المجانية أو تعطل الاتصال
 // أو كان اسم النموذج غير صحيح، يفشل كل سؤال. الآن:
-//   1) نجرّب Gemini (مع إعادة المحاولة وتبديل النموذج عند 404).
+//   1) نجرّب Gemini عبر مجموعة نماذج بحصص مستقلة، مع طلبات تحوّطية وتهدئة لكل نموذج (انظر hedgedGenerate).
 //   2) إن فشل لأي سبب نرد من "المحرك المحلي" الذي يفهم النية (Intent) وينفّذ الأدوات مباشرة.
 // فالشات يرد دائماً على أي رسالة يكتبها الطالب، ليس فقط الأزرار الجاهزة.
 import { config } from './config.js';
@@ -122,89 +122,147 @@ export function trimHistory(contents, max = MAX_HISTORY) {
   const start = tail.findIndex((c) => c.role === 'user' && c.parts?.some((p) => typeof p.text === 'string'));
   return start === -1 ? [] : tail.slice(start);
 }
-const RETRYABLE = new Set([429, 500, 502, 503, 504]);
-const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+// لماذا كان Gemini يتعطل: الطبقة المجانية تسمح بـ 5 طلبات في الدقيقة لكل نموذج، وسؤال واحد بأدوات يستهلك 2-3 طلبات؛
+// وزمن رد النموذج متذبذب (من ثانية إلى 35 ثانية أحياناً)، والنماذج الأحدث ترد 503 وقت الزحام.
+// الحل:
+//   1) مجموعة نماذج: لكل نموذج حصة مستقلة، فنوزّع الطلبات عليها بدل الاعتماد على نموذج واحد.
+//   2) تهدئة لكل نموذج على حدة: 429 → ننتظر المدة التي يحددها Google (retryDelay)، 503/مهلة → 20 ثانية، 404 → ساعة.
+//   3) طلب تحوّطي (Hedged Request): إذا لم يرد النموذج خلال HEDGE_MS نرسل نفس الطلب لنموذج آخر بالتوازي ونأخذ أسرع رد.
+//   4) إذا كانت كل النماذج في فترة تهدئة ننتظر أقربها ما دامت ضمن مهلة الرسالة، بدل التحول للمحرك المحلي فوراً.
+//   5) تفكير منخفض (thinkingLevel: low) لتقليل زمن الرد.
+const MODEL_POOL = [...new Set([config.geminiModel, 'gemini-3.6-flash', 'gemini-3.5-flash-lite', 'gemini-3-flash-preview', 'gemini-3.1-flash-lite', 'gemini-3.5-flash'])];
+const HEDGE_MS = 6000;            // بعدها نرسل طلباً موازياً لنموذج آخر
+const CALL_TIMEOUT_MS = 30000;    // أقصى انتظار لطلب HTTP واحد
+const TURN_DEADLINE_MS = 55000;   // أقصى انتظار للرسالة كاملة (كل خطوات الأدوات)
+const COOLDOWN_BUSY_MS = 20000;   // بعد 503 أو انتهاء مهلة أو انقطاع شبكة
+const COOLDOWN_GONE_MS = 3600000; // نموذج غير موجود (404)
 
-class GeminiError extends Error { constructor(status, msg) { super(msg); this.status = status; } }
+class GeminiError extends Error {
+  constructor(status, msg, retryAfterMs = 0) { super(msg); this.status = status; this.retryAfterMs = retryAfterMs; }
+}
 
-async function generate(model, body, timeoutMs = 12000) {
+const cooldowns = new Map(); // model -> وقت انتهاء التهدئة
+const isCooling = (m, now = Date.now()) => (cooldowns.get(m) ?? 0) > now;
+
+function cooldownFor(e) {
+  if (e instanceof GeminiError) {
+    if (e.status === 429) return e.retryAfterMs || 60000;
+    if (e.status === 404) return COOLDOWN_GONE_MS;
+    if (e.status >= 500) return COOLDOWN_BUSY_MS;
+    return 0; // 400 أو رد فارغ: مشكلة في هذا الطلب، لا في النموذج
+  }
+  return COOLDOWN_BUSY_MS; // TimeoutError أو انقطاع الشبكة
+}
+
+function generationConfig(model) {
+  const gc = { temperature: config.temperature };
+  if (/^gemini-3/.test(model)) gc.thinkingConfig = { thinkingLevel: 'low' };
+  return gc;
+}
+
+async function generate(model, body, signal) {
   const res = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`, {
     method: 'POST',
     headers: { 'content-type': 'application/json', 'x-goog-api-key': config.geminiKey },
-    body: JSON.stringify(body),
-    signal: AbortSignal.timeout(timeoutMs),
+    body: JSON.stringify({ ...body, generationConfig: generationConfig(model) }),
+    signal: AbortSignal.any([signal, AbortSignal.timeout(CALL_TIMEOUT_MS)]),
   });
-  if (!res.ok) throw new GeminiError(res.status, `Gemini HTTP ${res.status}`);
-  return res.json();
-}
-
-// أخطاء مؤقتة: حدّ الاستخدام/ازدحام الخادم، أو انقطاع شبكة عابر (ECONNRESET و"fetch failed") أو انتهاء المهلة
-const isTransient = (e) => (e instanceof GeminiError && RETRYABLE.has(e.status)) || e.name === 'TimeoutError' || (e instanceof TypeError && /fetch failed/i.test(e.message));
-
-// إعادة محاولة بانتظار متزايد (Exponential Backoff) للأخطاء المؤقتة فقط، ضمن مهلة كلية للطلب
-async function generateWithRetry(model, body, deadline) {
-  for (let attempt = 0; ; attempt++) {
-    const left = deadline - Date.now();
-    if (left < 2000) throw new GeminiError(0, 'deadline exceeded');
-    try { return await generate(model, body, Math.min(12000, left)); } catch (e) {
-      if (!isTransient(e) || attempt >= 3) throw e; // انقطاع الشبكة يفشل سريعاً فمحاولاتنا رخيصة؛ والمهلة الكلية تحمينا من الإطالة
-      await sleep(Math.min(700 * 2 ** attempt, Math.max(0, deadline - Date.now() - 2000)));
-    }
+  if (!res.ok) {
+    const err = await res.json().catch(() => null);
+    const delay = err?.error?.details?.find((d) => d.retryDelay)?.retryDelay; // مثل "38s"
+    throw new GeminiError(res.status, `Gemini HTTP ${res.status} (${model})`, delay ? Math.ceil(parseFloat(delay) * 1000) + 500 : 0);
   }
+  const data = await res.json();
+  if (!data.candidates?.[0]?.content?.parts?.length) throw new GeminiError(0, `empty response (${model})`);
+  return data;
 }
 
-// قاطع الدائرة: إذا فشل Gemini لعطل في الاتصال، نتجاوزه دقيقة كاملة فيرد المحرك المحلي فوراً بدل أن ينتظر كل طالب مهلة كاملة
-let geminiDownUntil = 0;
-// حالة Gemini الفعلية للواجهة: false أثناء فترة التجاوز بعد فشل الاتصال
-export const geminiAvailable = () => !!config.geminiKey && Date.now() >= geminiDownUntil;
-let workingModel = null;
-async function askGemini(sessionId, studentId, message, profile, transcript) {
-  const { impl, declarations } = buildTools(studentId);
-  const contents = [...(histories.get(sessionId) ?? []), { role: 'user', parts: [{ text: message }] }];
-  const used = [];
-  const candidates = [...new Set([workingModel, config.geminiModel, 'gemini-3.6-flash', 'gemini-3.8-flash'].filter(Boolean))];
-  let lastError = null;
-  const deadline = Date.now() + 22000; // مهلة كلية للطلب مهما تعددت المحاولات والنماذج
-
-  for (const model of candidates) {
-    try {
-      const turn = [...contents];
-      for (let step = 0; step < 6; step++) {
-        const data = await generateWithRetry(model, {
-          systemInstruction: { parts: [{ text: systemPrompt(profile, transcript) }] },
-          contents: turn,
-          tools: [{ functionDeclarations: declarations }],
-          generationConfig: { temperature: config.temperature },
-        }, deadline);
-        const parts = data.candidates?.[0]?.content?.parts ?? [];
-        const calls = parts.filter((p) => p.functionCall);
-        if (!calls.length) {
-          const text = parts.map((p) => p.text ?? '').join('').trim();
-          if (!text) throw new GeminiError(0, 'empty response');
-          turn.push({ role: 'model', parts: [{ text }] });
-          histories.set(sessionId, trimHistory(turn));
-          workingModel = model;
-          geminiDownUntil = 0;
-          return { reply: text, mode: 'gemini', tools: used };
-        }
-        turn.push({ role: 'model', parts });
-        const responses = await Promise.all(calls.map(async ({ functionCall: fc }) => {
-          used.push(fc.name);
-          let result = 'أداة غير معروفة.';
-          try { if (impl[fc.name]) result = await impl[fc.name](fc.args ?? {}); } catch { result = 'تعذر تنفيذ الأداة.'; }
-          return { functionResponse: { name: fc.name, response: { result } } };
-        }));
-        turn.push({ role: 'user', parts: responses });
+// طلب واحد عبر مجموعة النماذج: يبدأ بأفضل نموذج متاح، ويضيف نموذجاً موازياً كل HEDGE_MS أو فور فشل نموذج.
+function hedgedGenerate(body, deadline) {
+  const ctrl = new AbortController();
+  return new Promise((resolve, reject) => {
+    const skip = new Set(); // نماذج قيد التنفيذ، أو فشلت في هذا الطلب بلا تهدئة
+    let running = 0, settled = false, lastErr = null, hedgeTimer = null, deadlineTimer = null;
+    const finish = (fn, v) => {
+      if (settled) return;
+      settled = true; clearTimeout(hedgeTimer); clearTimeout(deadlineTimer); ctrl.abort(); fn(v);
+    };
+    const launch = () => {
+      if (settled) return;
+      clearTimeout(hedgeTimer);
+      const now = Date.now();
+      const model = MODEL_POOL.find((m) => !skip.has(m) && !isCooling(m, now));
+      if (!model) {
+        if (running) return; // ننتظر الطلبات الجارية
+        const waits = MODEL_POOL.filter((m) => !skip.has(m)).map((m) => cooldowns.get(m) ?? 0);
+        const soonest = waits.length ? Math.min(...waits) : Infinity;
+        if (soonest + 3000 < deadline) { hedgeTimer = setTimeout(launch, soonest - now + 50); return; }
+        return finish(reject, lastErr ?? new GeminiError(429, 'all models busy'));
       }
-      throw new GeminiError(0, 'too many tool steps');
-    } catch (e) {
-      // نموذج غير صالح/محذوف (404، 400) أو عطل مؤقت لا يزول بإعادة المحاولة → جرّب النموذج التالي. مفتاح مرفوض (401/403) → توقف.
-      if (e instanceof GeminiError && e.status === 0 && e.message === 'deadline exceeded') throw e;
-      if ((e instanceof GeminiError && (e.status === 404 || e.status === 400)) || isTransient(e)) { lastError = e; continue; }
-      throw e;
+      skip.add(model); running++;
+      hedgeTimer = setTimeout(launch, HEDGE_MS);
+      generate(model, body, ctrl.signal).then((data) => finish(resolve, data), (e) => {
+        running--;
+        if (settled) return;
+        if (e instanceof GeminiError && (e.status === 401 || e.status === 403)) return finish(reject, e); // مفتاح مرفوض
+        const cool = cooldownFor(e);
+        if (cool) { cooldowns.set(model, Date.now() + cool); skip.delete(model); } // يعود متاحاً بعد التهدئة
+        console.warn(`[chat] ${model}: ${e.status ?? e.name}${cool ? `, cooling ${Math.round(cool / 1000)}s` : ''}`);
+        lastErr = e; launch();
+      });
+    };
+    deadlineTimer = setTimeout(() => finish(reject, lastErr ?? new GeminiError(0, 'deadline exceeded')), Math.max(0, deadline - Date.now()));
+    launch();
+  });
+}
+
+// حالة Gemini للواجهة: متاح إن وُجد مفتاح ونموذج واحد على الأقل خارج فترة التهدئة
+export const geminiAvailable = () => !!config.geminiKey && MODEL_POOL.some((m) => !isCooling(m));
+
+async function runTurn(sessionId, studentId, history, message, profile, transcript, deadline) {
+  const { impl, declarations } = buildTools(studentId);
+  const turn = [...history, { role: 'user', parts: [{ text: message }] }];
+  const used = [];
+  for (let step = 0; step < 6; step++) {
+    const data = await hedgedGenerate({
+      systemInstruction: { parts: [{ text: systemPrompt(profile, transcript) }] },
+      contents: turn,
+      tools: [{ functionDeclarations: declarations }],
+    }, deadline);
+    const parts = data.candidates[0].content.parts;
+    const calls = parts.filter((p) => p.functionCall);
+    if (!calls.length) {
+      const text = parts.map((p) => p.text ?? '').join('').trim();
+      if (!text) throw new GeminiError(0, 'empty response');
+      turn.push({ role: 'model', parts: [{ text }] });
+      histories.set(sessionId, trimHistory(turn));
+      return { reply: text, mode: 'gemini', tools: used };
     }
+    turn.push({ role: 'model', parts });
+    const responses = await Promise.all(calls.map(async ({ functionCall: fc }) => {
+      used.push(fc.name);
+      let result = 'أداة غير معروفة.';
+      try { if (impl[fc.name]) result = await impl[fc.name](fc.args ?? {}); } catch { result = 'تعذر تنفيذ الأداة.'; }
+      return { functionResponse: { name: fc.name, response: { result } } };
+    }));
+    turn.push({ role: 'user', parts: responses });
   }
-  throw lastError ?? new GeminiError(404, 'no usable model');
+  throw new GeminiError(0, 'too many tool steps');
+}
+
+async function askGemini(sessionId, studentId, message, profile, transcript) {
+  const deadline = Date.now() + TURN_DEADLINE_MS;
+  const history = histories.get(sessionId) ?? [];
+  try {
+    return await runTurn(sessionId, studentId, history, message, profile, transcript, deadline);
+  } catch (e) {
+    // 400 على كل النماذج غالباً يعني سجلاً تالفاً: نمسحه ونعيد المحاولة مرة واحدة بالرسالة فقط
+    if (e instanceof GeminiError && e.status === 400 && history.length && Date.now() + 5000 < deadline) {
+      histories.delete(sessionId);
+      return runTurn(sessionId, studentId, [], message, profile, transcript, deadline);
+    }
+    throw e;
+  }
 }
 
 // ---------------------------------------------------------------- المحرك المحلي (يرد دائماً)
@@ -314,11 +372,10 @@ export async function chat(sessionId, studentId, rawMessage) {
   const message = String(rawMessage ?? '').trim().slice(0, MAX_MESSAGE);
   if (!message) throw new svc.ValidationError('الرسالة فارغة.');
   const profile = await svc.profile(studentId);
-  if (!config.geminiKey || Date.now() < geminiDownUntil) return { ...(await localReply(studentId, message, profile)), ...(config.geminiKey ? { fallback: true } : {}) };
+  if (!config.geminiKey) return localReply(studentId, message, profile);
   try {
     return await askGemini(sessionId, studentId, message, profile, await svc.transcript(studentId));
   } catch (e) {
-    if (!(e instanceof GeminiError && (e.status === 400 || e.status === 404))) geminiDownUntil = Date.now() + 60000;
     console.warn(`[chat] Gemini unavailable (${e.status ?? e.name}); using local engine`);
     return { ...(await localReply(studentId, message, profile)), fallback: true };
   }
