@@ -1,9 +1,9 @@
 // مجموعة اختبارات تكاملية للـ API والقاعدة، تُشغَّل مرتين: على SQLite وعلى PostgreSQL (PGlite).
 // يجب ضبط متغيرات البيئة (نوع القاعدة) قبل استيراد هذا الملف.
-import test, { before, after } from 'node:test';
+import test, { before, after, beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
 
-const { server } = await import('../../server/index.js');
+const { server, resetRateLimits } = await import('../../server/index.js');
 const svc = await import('../../server/services.js');
 const auth = await import('../../server/auth.js');
 const dbm = await import('../../server/db.js');
@@ -19,6 +19,9 @@ export function defineApiTests(label) {
     base = `http://127.0.0.1:${server.address().port}`;
   });
   after(async () => { server.close(); await dbm.close(); });
+  // كل الاختبارات تشترك في نفس الـ IP (127.0.0.1) وعدّاد الحد عام للعملية، فنعزله بينها
+  // وإلا تراكمت طلبات الدخول من اختبارات سابقة وتجاوزت الحد (7/دقيقة) فتفشل اللاحقة بـ 429
+  beforeEach(() => resetRateLimits());
 
   async function call(method, url, body, cookie) {
     const res = await fetch(base + url, {
@@ -27,7 +30,7 @@ export function defineApiTests(label) {
     });
     return { status: res.status, data: await res.json().catch(() => ({})), cookie: res.headers.get('set-cookie')?.split(';')[0] };
   }
-  // جلسة الحساب التجريبي تُنشأ مرة واحدة وتُعاد: حد الدخول 20 طلباً بالدقيقة لكل IP،
+  // جلسة الحساب التجريبي تُنشأ مرة واحدة وتُعاد: حد الدخول 7 طلبات بالدقيقة لكل IP،
   // ولو سجّل كل اختبار دخولاً جديداً لاستنفدنا الحد وفشلت الاختبارات اللاحقة بـ 429
   let demoCookie = null;
   const login = async () => (demoCookie ??= (await call('POST', '/api/login', { student_id: DEMO, password: config.demoPassword })).cookie);

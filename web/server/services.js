@@ -54,7 +54,7 @@ export async function addTask(studentId, { course, title, priority, due_date, es
   }
   // حماية من الإرسال المكرر: رفض مهمة مطابقة أُضيفت خلال آخر 10 ثوانٍ
   const dup = await get(
-    'SELECT 1 FROM tasks WHERE student_id=? AND course=? AND title=? AND COALESCE(due_date,"")=? AND created_at>?',
+    "SELECT 1 FROM tasks WHERE student_id=? AND course=? AND title=? AND COALESCE(due_date,'')=? AND created_at>?",
     [studentId, course, title, due_date || '', Date.now() - 10000],
   );
   if (dup) throw new ValidationError('هذه المهمة أُضيفت للتو.');
@@ -77,7 +77,7 @@ export async function bootstrap() {
       for (let k = 0; k < 2 + (i % 3); k++) {
         await addTask(student_id, {
           course: courses[(i + k) % courses.length].course_name, title: kinds[(i + k) % kinds.length],
-          priority: PRIORITIES[(i + k) % 3], due_date: inDays(((i * 5 + k * 7) % 21) - 1), est_hours: [1, 2, 3, 5, 8][(i + k) % 5],
+          priority: PRIORITIES[(i + k) % 3], due_date: inDays((i * 5 + k * 7) % 21), est_hours: [1, 2, 3, 5, 8][(i + k) % 5],
         });
       }
     }

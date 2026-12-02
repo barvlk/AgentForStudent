@@ -76,6 +76,8 @@ function rateLimit(ip, key, max, windowMs) {
   if (arr.length > max) throw new HttpError(429, `طلبات كثيرة، حاول بعد ${Math.ceil(windowMs / 60000)} دقيقة.`);
 }
 setInterval(() => { const now = Date.now(); for (const [k, v] of hits) if (!v.some((t) => now - t < 120000)) hits.delete(k); }, 60000).unref();
+// يمسح عدّادات الحد — للاختبارات فقط: تشترك كلها في نفس العملية ونفس الـ IP، فنعزل حالة الحد بينها
+export const resetRateLimits = () => hits.clear();
 
 // معرّف المسار (/api/tasks/:id): نتحقق أنه عدد صحيح موجب قبل الاستعلام.
 // إصلاح: كان Number('abc') = NaN يُرسل للقاعدة، فيعطي 404 على SQLite لكن خطأ 500 على PostgreSQL (العمود integer).
