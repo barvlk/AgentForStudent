@@ -43,12 +43,23 @@ export function daysBetween(isoDate, today = new Date()) {
   return base == null || target == null ? null : target - base;
 }
 
+// تمييز العدد العربي للأيام
+function dayWord(n) {
+  const abs = Math.abs(n);
+  if (abs === 1) return 'يوم';
+  if (abs === 2) return 'يومان';
+  if (abs >= 3 && abs <= 10) return 'أيام';
+  return 'يوماً';
+}
+
 export function dueLabel(d) {
   if (d == null) return 'بدون موعد';
-  if (d < 0) return `متأخرة ${Math.abs(d)} يوم`;
   if (d === 0) return 'اليوم';
   if (d === 1) return 'بكرة';
-  return `بعد ${d} أيام`;
+  if (d === -1) return 'متأخرة يوم';
+  if (d < 0) return `متأخرة ${Math.abs(d)} ${dayWord(d)}`;
+  if (d === 2) return 'بعد يومين';
+  return `بعد ${d} ${dayWord(d)}`;
 }
 
 export function schedule(tasks, today = new Date()) {
@@ -65,5 +76,5 @@ export function formatReport(items) {
   if (!items.length) return 'لا توجد مهام معلقة حالياً.';
   return ['المهام مرتبة حسب الأولوية (الأعلى أولاً):', ...items.map((s, i) =>
     `${i + 1}. ${s.task.course} — ${s.task.title} | الأهمية: ${s.task.priority} | الموعد: ${s.due_label} | درجة الأولوية: ${s.score}/100`
-    + (s.task.est_hours ? ` | الوقت المتوقع: ${s.task.est_hours} ساعة` : ''))].join('\n');
+    + (s.task.est_hours ? ` | الوقت المتوقع: ${s.task.est_hours} ${s.task.est_hours === 1 ? 'ساعة' : s.task.est_hours === 2 ? 'ساعتان' : s.task.est_hours <= 10 ? 'ساعات' : 'ساعة'}` : ''))].join('\n');
 }

@@ -61,6 +61,9 @@ export async function authenticate(studentId, password) {
       const attempts = u.failed_attempts + 1;
       const lock = attempts >= config.maxLoginAttempts ? now + config.lockoutMinutes * 60000 : null;
       await run('UPDATE users SET failed_attempts = ?, locked_until = ? WHERE student_id = ?', [lock ? 0 : attempts, lock, studentId]);
+    } else {
+      // استعلام وهمي بنفس الحجم عشان يتساوى زمن الرد سواء المستخدم موجود أو لا (منع User Enumeration)
+      await run('SELECT 1 FROM users WHERE student_id = ?', [0]);
     }
     await audit('login_failed', studentId);
     return { status: 'invalid' };

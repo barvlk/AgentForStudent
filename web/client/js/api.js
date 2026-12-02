@@ -41,6 +41,7 @@ export const api = {
   scenarios: () => request('GET', '/api/gpa/scenarios'),
   saveScenario: (s) => request('POST', '/api/gpa/scenarios', s),
   deleteScenario: (id) => request('DELETE', `/api/gpa/scenarios/${id}`),
+  chatHistory: () => request('GET', '/api/chat/history'),
   chat: (message) => request('POST', '/api/chat', { message }),
   clearChat: () => request('DELETE', '/api/chat'),
 };

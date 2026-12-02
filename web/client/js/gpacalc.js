@@ -1,5 +1,5 @@
 // صفحة حاسبة المعدل: فصلي وتراكمي، سلم 4 أو 5، وجدول "ماذا لو" والمعدل المطلوب.
-import { esc, $, $$, toast } from './ui.js';
+import { esc, $, $$, toast, pluralAr, HOURS_FORMS } from './ui.js';
 import { api } from './api.js';
 import { icon } from './icons.js';
 import { SCALES, LETTER_LIST, semesterGpa, cumulative, whatIf, requiredAverage } from './gpa.js';
@@ -56,7 +56,7 @@ export function renderGpaCalc(root, { profile }) {
         <h3>ماذا لو؟ أثر مقرر واحد</h3>
         <p class="sub">يعرض معدلك التراكمي الجديد لو حصلت على كل تقدير ممكن في مقرر بعدد ساعات معيّن (يعتمد على المعدل والساعات المدخلة في البطاقة المجاورة).</p>
         <div class="field" style="max-width:220px"><label for="what-hours">ساعات المقرر</label>
-          <select class="input" id="what-hours">${[1, 2, 3, 4, 5, 6].map((h) => `<option value="${h}">${h} ساعات</option>`).join('')}</select></div>
+          <select class="input" id="what-hours">${[1, 2, 3, 4, 5, 6].map((h) => `<option value="${h}">${h} ${pluralAr(h, HOURS_FORMS)}</option>`).join('')}</select></div>
         <div class="scroll-x" id="what-result"></div>
       </div>
 
@@ -94,7 +94,7 @@ export function renderGpaCalc(root, { profile }) {
     rowsBox.innerHTML = state.rows.map((r, i) => `
       <div class="crow" data-i="${i}">
         <input class="input" data-f="name" placeholder="اسم المقرر (اختياري)" maxlength="60" value="${esc(r.name)}" aria-label="اسم المقرر">
-        <select class="input" data-f="hours" aria-label="الساعات">${[1, 2, 3, 4, 5, 6].map((h) => `<option value="${h}" ${h === Number(r.hours) ? 'selected' : ''}>${h} ساعات</option>`).join('')}</select>
+        <select class="input" data-f="hours" aria-label="الساعات">${[1, 2, 3, 4, 5, 6].map((h) => `<option value="${h}" ${h === Number(r.hours) ? 'selected' : ''}>${h} ${pluralAr(h, HOURS_FORMS)}</option>`).join('')}</select>
         <select class="input" data-f="letter" dir="ltr" aria-label="التقدير">${LETTER_LIST.map((l) => `<option ${l === r.letter ? 'selected' : ''}>${l}</option>`).join('')}</select>
         <button class="btn sm icon danger" data-del type="button" title="حذف المقرر" aria-label="حذف المقرر">${icon('trash')}</button>
       </div>`).join('') || '<p class="muted">أضف مقرراً للبدء.</p>';
@@ -204,6 +204,11 @@ export function renderGpaCalc(root, { profile }) {
     } catch (e) { box.innerHTML = err(e.message); }
   };
   $('#sc-save', root).addEventListener('click', async () => {
+    const btn = $('#sc-save', root);
+    if (btn.disabled) return;
+    btn.disabled = true;
+    const orig = btn.innerHTML;
+    btn.innerHTML = `<span class="spinner"></span> جارٍ الحفظ...`;
     const sc = state.scale;
     try {
       await api.saveScenario({
@@ -214,12 +219,14 @@ export function renderGpaCalc(root, { profile }) {
       toast('تم حفظ السيناريو.', 'ok');
       drawScenarios();
     } catch (e) { toast(e.message, 'warn'); }
+    finally { btn.innerHTML = orig; btn.disabled = false; }
   });
   $('#sc-list', root).addEventListener('click', async (e) => {
     const item = e.target.closest('.sc-item');
     if (!item) return;
     const id = Number(item.dataset.id);
     if (e.target.closest('[data-del-sc]')) {
+      if (!confirm('حذف هذا السيناريو؟')) return;
       try { await api.deleteScenario(id); drawScenarios(); } catch (x) { toast(x.message, 'warn'); }
     } else if (e.target.closest('[data-load]')) {
       const s = $('#sc-list', root).__data?.find((x) => x.id === id);

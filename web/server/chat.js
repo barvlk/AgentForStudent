@@ -70,8 +70,10 @@ ${summary}
 </transcript>
 
 ## الأسلوب
+- رد بنفس لغة سؤال المستخدم الأخير: إذا كتب بالعربية رد بالعربية، وإذا كتب بالإنجليزية رد بالإنجليزية، وإذا خلط رد بالخليط نفسه. المصطلحات التقنية تبقى بالإنجليزية دائماً.
 - لغة عربية فصحى مبسّطة، رسمية ومهذّبة ومحفّزة، بدون رموز تعبيرية.
 - مختصر ومباشر: نقاط واضحة بدون حشو. استخدم **الخط العريض** والقوائم النقطية.
+- لا تستخدم LaTeX أو صيغة رياضية مثل `$...$` لأن الواجهة لا تعرضها؛ اكتب المعادلات نصاً عادياً.
 - أجب عن أي سؤال يكتبه الطالب (دراسي أو عام) ولا تقتصر على أسئلة محددة.
 
 ## فهم الطالب
@@ -369,8 +371,9 @@ export async function localReply(studentId, message, profile) {
 
 // ---------------------------------------------------------------- الواجهة
 export async function chat(sessionId, studentId, rawMessage) {
-  const message = String(rawMessage ?? '').trim().slice(0, MAX_MESSAGE);
+  const message = String(rawMessage ?? '').trim();
   if (!message) throw new svc.ValidationError('الرسالة فارغة.');
+  if (message.length > MAX_MESSAGE) throw new svc.ValidationError(`الرسالة طويلة جداً (الحد ${MAX_MESSAGE} حرف).`);
   const profile = await svc.profile(studentId);
   if (!config.geminiKey) return localReply(studentId, message, profile);
   try {
@@ -379,6 +382,19 @@ export async function chat(sessionId, studentId, rawMessage) {
     console.warn(`[chat] Gemini unavailable (${e.status ?? e.name}); using local engine`);
     return { ...(await localReply(studentId, message, profile)), fallback: true };
   }
+}
+
+// إرجاع سجل المحادثة (رسائل المستخدم وردود النموذج فقط) لعرضها في الواجهة بعد إعادة التحميل
+export function chatHistory(sessionId) {
+  const contents = histories.get(sessionId);
+  if (!contents?.length) return [];
+  const msgs = [];
+  for (const entry of contents) {
+    // نتجاهل ردود الأدوات (functionResponse) ونأخذ فقط رسائل المستخدم والنموذج النصية
+    const text = entry.parts?.filter((p) => p.text).map((p) => p.text).join('').trim();
+    if (text) msgs.push({ role: entry.role === 'user' ? 'user' : 'bot', text });
+  }
+  return msgs;
 }
 
 export const clearChat = (sessionId) => histories.delete(sessionId);

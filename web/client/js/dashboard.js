@@ -1,5 +1,5 @@
 import { api } from './api.js';
-import { esc, $, pct, goodColor, riskColor, scoreColor, animateBars, toast } from './ui.js';
+import { esc, $, pct, goodColor, riskColor, scoreColor, animateBars, toast, pluralAr, HOURS_FORMS } from './ui.js';
 import { icon } from './icons.js';
 import { ring, sparkline, lineChart, hBars, radar, donut } from './charts.js';
 
@@ -24,7 +24,7 @@ export async function renderDashboard(root) {
   root.innerHTML = `
   <div class="fade-in">
     <div class="grid stats">
-      <div class="card stat" style="--c:var(--good)"><div>${ring(p.gpa / 4, { size: 64, stroke: 7, color: 'var(--good)', text: p.gpa.toFixed(2) })}</div><div><small>المعدل التراكمي</small><strong>من 4.00</strong></div></div>
+      <div class="card stat" style="--c:var(--good)"><div>${ring(p.gpa / 4, { size: 64, stroke: 7, color: 'var(--good)', text: p.gpa.toFixed(2) })}</div><div><small>المعدل التراكمي</small><strong>${p.gpa.toFixed(2)}</strong><small style="font-size:.78rem;color:var(--muted)">من 4.00</small></div></div>
       ${statCard('clock', 'الساعات المجتازة', p.earned_hours, 'var(--primary)')}
       ${statCard('layers', 'عدد المقررات', p.courses_count, '#0e7490')}
       ${statCard(p.failed_courses.length ? 'alert' : 'check', 'مقررات راسبة', p.failed_courses.length, p.failed_courses.length ? 'var(--bad)' : 'var(--good)')}
@@ -102,7 +102,7 @@ async function renderPlan(card, hours) {
     card.innerHTML = `
       <h3>خطة المذاكرة الأسبوعية</h3>
       <p class="sub">توزيع الساعات حسب الاحتياج = 0.6 × خطر التعثر + 0.4 × فجوة الإتقان.</p>
-      <div class="slider-row"><label for="hrs">ساعات المذاكرة</label><input type="range" id="hrs" min="2" max="40" value="${h}"><span class="hours-pill" id="hrs-val">${h} ساعة</span></div>
+      <div class="slider-row"><label for="hrs">ساعات المذاكرة</label><input type="range" id="hrs" min="2" max="40" value="${h}"><span class="hours-pill" id="hrs-val">${h} ${pluralAr(h, HOURS_FORMS)}</span></div>
       <div class="plan">
         <div>${donut(plan.focus.map((f) => ({ label: f.label, value: f.hours, color: colors[f.domain] })), { size: 160, stroke: 22, center: String(h) })}</div>
         <div class="scroll-x"><table class="tbl"><thead><tr><th>المجال</th><th>الساعات</th><th>الإتقان</th><th>الخطر</th></tr></thead><tbody>
@@ -112,7 +112,7 @@ async function renderPlan(card, hours) {
       ${plan.top_tasks.length ? `<p class="sub" style="margin-top:1rem">أهم المهام القادمة</p>${plan.top_tasks.map((s) => `<div class="chip" style="margin:.15rem">${esc(s.task.title)} · ${esc(s.due_label)}</div>`).join('')}` : ''}
       <details style="margin-top:1rem"><summary class="muted" style="cursor:pointer">كيف فكّر الوكيل؟ (ReAct trace)</summary><pre class="trace">${esc(plan.trace.join('\n'))}</pre></details>`;
     const slider = card.querySelector('#hrs');
-    slider.oninput = () => { card.querySelector('#hrs-val').textContent = `${slider.value} ساعة`; };
+    slider.oninput = () => { card.querySelector('#hrs-val').textContent = `${slider.value} ${pluralAr(Number(slider.value), HOURS_FORMS)}`; };
     slider.onchange = () => draw(Number(slider.value)).catch((e) => toast(e.message, 'error'));
   };
   await draw(hours);

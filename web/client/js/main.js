@@ -73,6 +73,10 @@ function renderShell() {
   </div>`;
 
   $$('[data-tab]').forEach((b) => b.addEventListener('click', () => go(b.dataset.tab)));
+  window.addEventListener('popstate', () => {
+    const h = location.hash.slice(1);
+    if (['dashboard', 'tasks', 'gpa', 'chat'].includes(h) && h !== state.tab) go(h, false);
+  });
   $('#logout').onclick = logout;
   $('#chg-pw')?.addEventListener('click', () => renderChangePassword(app, { forced: false, onDone: () => { state.flash = 'تم تغيير كلمة المرور. الرجاء تسجيل الدخول مجدداً.'; boot(); }, onCancel: renderShell }));
   $('#m-menu').onclick = () => { if (confirm('تسجيل الخروج؟')) logout(); };
@@ -92,15 +96,17 @@ async function updateBadge() {
   } catch { /* ignore */ }
 }
 
-async function go(tab) {
+async function go(tab, pushState = true) {
   state.tab = tab;
+  // تحديث الـ hash عشان الـ refresh والـ back يشتغلون صح
+  if (pushState && location.hash !== `#${tab}`) history.pushState(null, '', `#${tab}`);
   $$('[data-tab]').forEach((b) => b.classList.toggle('active', b.dataset.tab === tab));
   $('#title').textContent = TITLES[tab];
   $('#subtitle').textContent = SUBTITLES[tab];
   const { profile } = state.me;
   const view = $('#view');
   try {
-    if (tab === 'chat') renderChat(view, { profile, ai: state.me.ai });
+    if (tab === 'chat') await renderChat(view, { profile, ai: state.me.ai });
     else if (tab === 'dashboard') await renderDashboard(view);
     else if (tab === 'gpa') renderGpaCalc(view, { profile });
     else await renderTasks(view, { onChange: async () => { await go('tasks'); updateBadge(); } });

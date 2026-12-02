@@ -7,7 +7,7 @@ import { config, WEB_ROOT } from './config.js';
 import { audit, backend, get } from './db.js';
 import * as auth from './auth.js';
 import * as svc from './services.js';
-import { chat, clearChat, geminiAvailable } from './chat.js';
+import { chat, chatHistory, clearChat, geminiAvailable } from './chat.js';
 import { PRIORITIES } from './ml/scheduler.js';
 import { DOMAIN_LABELS } from './ml/planner.js';
 
@@ -24,6 +24,7 @@ const SECURITY_HEADERS = {
   'X-Frame-Options': 'DENY',
   'Referrer-Policy': 'no-referrer',
   'Cache-Control': 'no-store',
+  'Strict-Transport-Security': 'max-age=31536000; includeSubDomains',
 };
 
 class HttpError extends Error { constructor(status, message) { super(message); this.status = status; } }
@@ -72,7 +73,7 @@ function rateLimit(ip, key, max, windowMs) {
   const arr = (hits.get(k) ?? []).filter((t) => now - t < windowMs);
   arr.push(now);
   hits.set(k, arr);
-  if (arr.length > max) throw new HttpError(429, 'طلبات كثيرة، حاول بعد قليل.');
+  if (arr.length > max) throw new HttpError(429, `طلبات كثيرة، حاول بعد ${Math.ceil(windowMs / 60000)} دقيقة.`);
 }
 setInterval(() => { const now = Date.now(); for (const [k, v] of hits) if (!v.some((t) => now - t < 120000)) hits.delete(k); }, 60000).unref();
 
@@ -101,7 +102,7 @@ route('GET', '/api/config', () => ({
 }), { public: true });
 
 route('POST', '/api/login', async (ctx) => {
-  rateLimit(ctx.ip, 'login', 20, 60000);
+  rateLimit(ctx.ip, 'login', 7, 60000);
   const { student_id, password } = await readJson(ctx.req);
   const sid = Number(String(student_id ?? '').trim());
   if (!Number.isSafeInteger(sid) || sid <= 0 || typeof password !== 'string' || !password) throw new HttpError(400, 'أدخل رقماً جامعياً صحيحاً وكلمة المرور.');
@@ -186,9 +187,12 @@ route('DELETE', '/api/gpa/scenarios/:id', async (ctx) => {
   return { ok: true };
 });
 
+route('GET', '/api/chat/history', (ctx) => ({ messages: chatHistory(ctx.session.id) }));
+
 route('POST', '/api/chat', async (ctx) => {
   rateLimit(ctx.ip, 'chat', 30, 60000);
   const { message } = await readJson(ctx.req);
+  if (typeof message === 'string' && message.length > 2000) throw new HttpError(400, 'الرسالة طويلة جداً (الحد 2000 حرف).');
   try { return await chat(ctx.session.id, ctx.session.studentId, message); } catch (e) { if (e instanceof svc.ValidationError) throw new HttpError(400, e.message); throw e; }
 });
 route('DELETE', '/api/chat', (ctx) => { clearChat(ctx.session.id); return { ok: true }; });

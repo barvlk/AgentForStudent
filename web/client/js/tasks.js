@@ -1,5 +1,5 @@
 import { api } from './api.js';
-import { esc, $, $$, toast, PRIORITY_COLOR } from './ui.js';
+import { esc, $, $$, toast, PRIORITY_COLOR, pluralAr, HOURS_FORMS } from './ui.js';
 import { ring } from './charts.js';
 import { icon } from './icons.js';
 
@@ -24,7 +24,7 @@ export async function renderTasks(root, { onChange }) {
         <div class="field"><label>المهمة</label><input class="input" name="title" maxlength="200" required placeholder="واجب، كويز، مشروع..."></div>
         <div class="three">
           <div class="field"><label>الأهمية</label><select class="input" name="priority"><option>عالية</option><option selected>متوسطة</option><option>عادية</option></select></div>
-          <div class="field"><label>موعد التسليم</label><input class="input" type="date" name="due_date" min="2020-01-01" value=""></div>
+          <div class="field"><label>موعد التسليم</label><input class="input" type="date" name="due_date" value=""></div>
           <div class="field"><label>الوقت المتوقع (ساعات)</label><input class="input" type="number" name="est_hours" min="0" max="200" step="0.5" placeholder="اختياري"></div>
         </div>
         <div class="full"><button class="btn primary" type="submit">إضافة المهمة</button></div>
@@ -43,7 +43,7 @@ export async function renderTasks(root, { onChange }) {
           <div class="meta">
             <span class="chip ${s.overdue ? 'bad' : s.days_left != null && s.days_left <= 2 ? 'warn' : ''}">${icon('calendar')} ${esc(s.due_label)}</span>
             <span class="chip" style="color:${PRIORITY_COLOR[s.task.priority]}">● ${esc(s.task.priority)}</span>
-            ${s.task.est_hours ? `<span class="chip">${icon('clock')} ${s.task.est_hours} ساعة</span>` : ''}
+            ${s.task.est_hours ? `<span class="chip">${icon('clock')} ${s.task.est_hours} ${pluralAr(s.task.est_hours, HOURS_FORMS)}</span>` : ''}
           </div>
         </div>
         ${ring(s.score / 100, { color: scoreColor(s.score), text: Math.round(s.score), size: 54 })}
@@ -57,23 +57,29 @@ export async function renderTasks(root, { onChange }) {
 
   $('#task-form', root).addEventListener('submit', async (e) => {
     e.preventDefault();
-    const f = Object.fromEntries(new FormData(e.target));
-    try { await api.addTask(f); toast('تمت إضافة المهمة.', 'good'); onChange(); }
+    const btn = e.target.querySelector('button[type="submit"]');
+    if (btn.disabled) return;
+    btn.disabled = true;
+    const orig = btn.innerHTML;
+    btn.innerHTML = `<span class="spinner"></span> جارٍ الإضافة...`;
+    try { const f = Object.fromEntries(new FormData(e.target)); await api.addTask(f); toast('تمت إضافة المهمة.', 'good'); onChange(); }
     catch (ex) { toast(ex.message, 'error'); }
+    finally { btn.innerHTML = orig; btn.disabled = false; }
   });
 
   $$('.task', root).forEach((card) => {
     card.addEventListener('click', async (e) => {
       const btn = e.target.closest('button[data-act]');
-      if (!btn) return;
+      if (!btn || btn.disabled) return;
       const id = card.dataset.id;
       try {
         if (btn.dataset.act === 'del' && !confirm('حذف هذه المهمة؟')) return;
+        btn.disabled = true;
         await (btn.dataset.act === 'done' ? api.doneTask(id) : api.deleteTask(id));
         card.classList.add('leaving');
         if (btn.dataset.act === 'done') toast('تم تسجيل المهمة كمنجزة.', 'good');
         setTimeout(onChange, 250);
-      } catch (ex) { toast(ex.message, 'error'); }
+      } catch (ex) { toast(ex.message, 'error'); btn.disabled = false; }
     });
   });
 }

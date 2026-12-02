@@ -12,9 +12,16 @@ const SUGGESTIONS = [
 
 let messages = null; // تبقى المحادثة عند التنقل بين الصفحات
 
-export function renderChat(root, { profile, ai }) {
+export async function renderChat(root, { profile, ai }) {
   if (!messages) {
-    messages = [{ role: 'bot', text: `مرحباً ${profile.first_name}،\n\nمعدلك التراكمي الحالي **${profile.gpa.toFixed(2)}** من 4.00، وأنت في **${profile.level}**.\nيمكنني مساعدتك في متابعة **مهامك**، وتحليل **مستواك**، وإعداد **خطة مذاكرة**، وشرح المفاهيم الدراسية. تفضّل بكتابة سؤالك.` }];
+    // تحميل سجل المحادثة من السيرفر عشان يتطابق مع السياق بعد إعادة التحميل
+    try {
+      const { messages: history } = await api.chatHistory();
+      if (history.length) { messages = history; }
+    } catch { /* السجل فارغ أو الطلب فشل — نبدأ محادثة جديدة */ }
+    if (!messages) {
+      messages = [{ role: 'bot', text: `مرحباً ${profile.first_name}،\n\nمعدلك التراكمي الحالي **${profile.gpa.toFixed(2)}** من 4.00، وأنت في **${profile.level}**.\nيمكنني مساعدتك في متابعة **مهامك**، وتحليل **مستواك**، وإعداد **خطة مذاكرة**، وشرح المفاهيم الدراسية. تفضّل بكتابة سؤالك.` }];
+    }
   }
 
   root.innerHTML = `
@@ -26,7 +33,10 @@ export function renderChat(root, { profile, ai }) {
     <div class="msgs" id="msgs" aria-live="polite"></div>
     <div class="suggest" id="suggest">${SUGGESTIONS.map(([l, q]) => `<button type="button" data-q="${esc(q)}">${l}</button>`).join('')}</div>
     <form class="composer" id="composer">
-      <textarea class="input" id="msg-input" rows="1" maxlength="2000" placeholder="اكتب سؤالك هنا" aria-label="رسالتك"></textarea>
+      <div style="flex:1;min-width:0;position:relative">
+        <textarea class="input" id="msg-input" rows="1" maxlength="2000" placeholder="اكتب سؤالك هنا" aria-label="رسالتك"></textarea>
+        <small id="char-count" class="muted" style="position:absolute;left:8px;bottom:4px;font-size:.72rem;pointer-events:none;direction:ltr"></small>
+      </div>
       <button class="btn primary" id="send" type="submit" aria-label="إرسال">${icon('send')} إرسال</button>
     </form>
   </div>`;
@@ -66,7 +76,9 @@ export function renderChat(root, { profile, ai }) {
 
   $('#composer', root).addEventListener('submit', (e) => { e.preventDefault(); const t = input.value; input.value = ''; input.style.height = 'auto'; ask(t); });
   input.addEventListener('keydown', (e) => { if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); $('#composer', root).requestSubmit(); } });
-  input.addEventListener('input', () => { input.style.height = 'auto'; input.style.height = `${Math.min(input.scrollHeight, 140)}px`; });
+  const counter = $('#char-count', root);
+  const updateCounter = () => { const n = input.value.length; counter.textContent = n > 1500 ? `${n} / 2000` : ''; counter.style.color = n > 1900 ? 'var(--bad)' : ''; };
+  input.addEventListener('input', () => { input.style.height = 'auto'; input.style.height = `${Math.min(input.scrollHeight, 140)}px`; updateCounter(); });
   $('#suggest', root).addEventListener('click', (e) => { const b = e.target.closest('button[data-q]'); if (b) ask(b.dataset.q); });
   $('#clear-chat', root).addEventListener('click', async () => { messages = null; await api.clearChat().catch(() => {}); renderChat(root, { profile, ai }); });
   input.focus();

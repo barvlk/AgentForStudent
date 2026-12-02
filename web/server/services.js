@@ -6,7 +6,7 @@ import { createUser, ensureFixedPassword } from './auth.js';
 import { generateStudents, demoStudentRows, DEMO_TASKS, PLAN, assignDomain } from './sample.js';
 import { estimateAll } from './ml/bkt.js';
 import { RiskModel } from './ml/risk.js';
-import { schedule, PRIORITIES, isValidIsoDate, isoInDays } from './ml/scheduler.js';
+import { schedule, PRIORITIES, isValidIsoDate, isoInDays, todayIso } from './ml/scheduler.js';
 import { buildWeeklyPlan } from './ml/planner.js';
 import { KnowledgeBase } from './ml/knowledge.js';
 import { cumulative } from '../client/js/gpa.js';
@@ -39,19 +39,25 @@ async function insertRecords(rows) {
 export const MAX_TASKS = 50;
 
 export async function addTask(studentId, { course, title, priority, due_date, est_hours }) {
-  course = String(course ?? '').trim().slice(0, 100);
-  title = String(title ?? '').trim().slice(0, 200);
+  course = String(course ?? '').trim();
+  title = String(title ?? '').trim();
   if (!course || !title) throw new ValidationError('اسم المادة والمهمة مطلوبان.');
+  if (course.length > 100) throw new ValidationError('اسم المادة طويل جداً (الحد 100 حرف).');
+  if (title.length > 200) throw new ValidationError('عنوان المهمة طويل جداً (الحد 200 حرف).');
   if (!PRIORITIES.includes(priority)) throw new ValidationError('أهمية غير صالحة.');
-  // إصلاح: الصيغة وحدها كانت تقبل تواريخ غير موجودة مثل 2026-02-30 أو 2026-13-45
   if (due_date && !isValidIsoDate(due_date)) throw new ValidationError('التاريخ غير صحيح.');
+  if (due_date && due_date < todayIso()) throw new ValidationError('موعد التسليم في الماضي. تأكد من التاريخ.');
   const hours = est_hours === '' || est_hours == null ? null : Number(est_hours);
   if (hours != null && !(hours >= 0 && hours <= 200)) throw new ValidationError('الوقت المتوقع غير صالح.');
-  // حد أقصى للمهام المعلقة لكل طالب: يمنع إغراق القاعدة (خاصة حساب العرض المشترك بين كل الزوار).
-  // نعدّ المعلقة فقط لأن المنجزة لا تظهر في الواجهة، فلو عددناها لما استطاع الطالب حذفها للتحرر من الحد.
   if ((await get('SELECT COUNT(*) AS c FROM tasks WHERE student_id = ? AND done = 0', [studentId])).c >= MAX_TASKS) {
     throw new ValidationError(`الحد الأقصى ${MAX_TASKS} مهمة معلقة؛ أنجز أو احذف بعضها أولاً.`);
   }
+  // حماية من الإرسال المكرر: رفض مهمة مطابقة أُضيفت خلال آخر 10 ثوانٍ
+  const dup = await get(
+    'SELECT 1 FROM tasks WHERE student_id=? AND course=? AND title=? AND COALESCE(due_date,"")=? AND created_at>?',
+    [studentId, course, title, due_date || '', Date.now() - 10000],
+  );
+  if (dup) throw new ValidationError('هذه المهمة أُضيفت للتو.');
   return insert(
     'INSERT INTO tasks (student_id, course, title, priority, due_date, est_hours, created_at) VALUES (?,?,?,?,?,?,?)',
     // إصلاح: كان `hours || null` يحوّل الصفر إلى null فتضيع قيمة "0 ساعة" المدخلة
@@ -151,8 +157,9 @@ export async function listScenarios(studentId) {
 }
 
 export async function saveScenario(studentId, { name, scale, prev_gpa, prev_hours, courses }) {
-  name = String(name ?? '').trim().slice(0, 60);
+  name = String(name ?? '').trim();
   if (!name) throw new ValidationError('اكتب اسماً للسيناريو.');
+  if (name.length > 60) throw new ValidationError('اسم السيناريو طويل جداً (الحد 60 حرف).');
   scale = Number(scale);
   if (![4, 5].includes(scale)) throw new ValidationError('سلم غير مدعوم.');
   if (!Array.isArray(courses) || !courses.length || courses.length > 12) throw new ValidationError('أضف من 1 إلى 12 مقرراً.');
@@ -162,6 +169,9 @@ export async function saveScenario(studentId, { name, scale, prev_gpa, prev_hour
   if ((await get('SELECT COUNT(*) AS c FROM gpa_scenarios WHERE student_id = ?', [studentId])).c >= MAX_SCENARIOS) {
     throw new ValidationError(`الحد الأقصى ${MAX_SCENARIOS} سيناريو؛ احذف أحدها أولاً.`);
   }
+  // حماية من الإرسال المكرر: رفض سيناريو بنفس الاسم أُضيف خلال آخر 10 ثوانٍ
+  const dup = await get('SELECT 1 FROM gpa_scenarios WHERE student_id=? AND name=? AND created_at>?', [studentId, name, Date.now() - 10000]);
+  if (dup) throw new ValidationError('هذا السيناريو حُفظ للتو.');
   return insert(
     'INSERT INTO gpa_scenarios (student_id, name, scale, prev_gpa, prev_hours, courses, result_gpa, created_at) VALUES (?,?,?,?,?,?,?,?)',
     [studentId, name, scale, Number(prev_gpa), Number(prev_hours), JSON.stringify(clean), result.gpa, Date.now()],
